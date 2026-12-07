@@ -320,10 +320,17 @@ async fn watch_rejects_a_bad_interval() {
 async fn exec_runs_after_each_saved_recording() {
     let env = Env::with(two_recordings());
     let log = env.dir.path().join("hook.log");
-    let command = format!(
-        "echo \"$POCKET_DATE $POCKET_TIMESTAMP $POCKET_VERIFIED $POCKET_TRANSPORT $POCKET_DURATION_S\" >> '{}'",
-        log.display()
-    );
+    let command = if cfg!(windows) {
+        format!(
+            "(echo %POCKET_DATE% %POCKET_TIMESTAMP% %POCKET_VERIFIED% %POCKET_TRANSPORT% %POCKET_DURATION_S%)>>\"{}\"",
+            log.display()
+        )
+    } else {
+        format!(
+            "echo \"$POCKET_DATE $POCKET_TIMESTAMP $POCKET_VERIFIED $POCKET_TRANSPORT $POCKET_DURATION_S\" >> '{}'",
+            log.display()
+        )
+    };
     let run = env
         .run(&["download-all", "--json", "--exec", &command])
         .await

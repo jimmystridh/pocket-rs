@@ -32,19 +32,28 @@ pub fn environment(recording: &Recording, saved: &Saved) -> Vec<(&'static str, S
     ]
 }
 
+/// `sh -c command`.
+#[cfg(not(windows))]
+fn shell(command: &str) -> tokio::process::Command {
+    let mut shell = tokio::process::Command::new("sh");
+    shell.args(["-c", command]);
+    shell
+}
+
+/// `cmd /C command`, the command passed as written: quoting it as an argument would
+/// turn its quotes into `\"`, which `cmd` does not understand.
+#[cfg(windows)]
+fn shell(command: &str) -> tokio::process::Command {
+    let mut shell = tokio::process::Command::new("cmd");
+    shell.arg("/C").raw_arg(command);
+    shell
+}
+
 /// Runs `command` through the shell for `saved`. A failure is reported, never fatal.
 ///
 /// The command's output goes to stderr, so `--json` output on stdout stays parseable.
 pub async fn run(command: &str, recording: &Recording, saved: &Saved, ui: &Ui) -> bool {
-    let mut shell = if cfg!(windows) {
-        let mut shell = tokio::process::Command::new("cmd");
-        shell.args(["/C", command]);
-        shell
-    } else {
-        let mut shell = tokio::process::Command::new("sh");
-        shell.args(["-c", command]);
-        shell
-    };
+    let mut shell = shell(command);
     shell
         .envs(environment(recording, saved))
         .stdin(Stdio::null())
