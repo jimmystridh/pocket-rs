@@ -298,7 +298,8 @@ layout. The file is written atomically, readable by its owner only. Prefer it or
 environment to `--key`: a key on the command line shows in the process list.
 
 The device lock lives in `$XDG_STATE_HOME/pocket-voice-recorder/device.lock`
-(`~/.local/state/...`, or `%LOCALAPPDATA%` on Windows).
+(`~/.local/state/...`, or `%LOCALAPPDATA%` on Windows); who holds it is noted beside it
+in `device.lock.holder`.
 
 ## WiFi transfer
 

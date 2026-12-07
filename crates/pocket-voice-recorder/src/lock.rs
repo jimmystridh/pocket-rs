@@ -4,9 +4,12 @@
 //! at once (a `watch` service and a manual `download-all`, say) would fight over it. A
 //! [`DeviceLock`] is an advisory lock on a file: held until dropped, released by the OS if
 //! the process dies.
+//!
+//! Who holds it is noted in a file beside it, `<lock>.holder`: Windows locks are
+//! mandatory, so no other process could read a note inside the locked file itself.
 
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
@@ -19,8 +22,8 @@ pub struct DeviceLock {
 }
 
 impl DeviceLock {
-    /// Takes the lock at `path`, creating the file (and its folder) if needed, and writes
-    /// `holder` into it so a process that finds it taken can say who has it.
+    /// Takes the lock at `path`, creating the file (and its folder) if needed, and notes
+    /// `holder` beside it so a process that finds it taken can say who has it.
     ///
     /// Fails at once with [`Error::Locked`] if another process holds it.
     pub fn acquire(path: &Path, holder: &str) -> Result<Self> {
@@ -29,7 +32,7 @@ impl DeviceLock {
             std::fs::create_dir_all(dir)
                 .map_err(|e| Error::io(context("create the folder of"), e))?;
         }
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
@@ -39,9 +42,8 @@ impl DeviceLock {
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
-                let mut text = String::new();
-                let _ = file.read_to_string(&mut text);
-                let holder = text.trim();
+                let noted = std::fs::read_to_string(holder_path(path)).unwrap_or_default();
+                let holder = noted.trim();
                 return Err(Error::Locked {
                     holder: if holder.is_empty() {
                         "unknown".into()
@@ -52,12 +54,7 @@ impl DeviceLock {
             }
             Err(TryLockError::Error(e)) => return Err(Error::io(context("lock"), e)),
         }
-        let written = file
-            .set_len(0)
-            .and_then(|()| file.seek(SeekFrom::Start(0)))
-            .and_then(|_| writeln!(file, "{holder}"))
-            .and_then(|()| file.flush());
-        if let Err(error) = written {
+        if let Err(error) = std::fs::write(holder_path(path), format!("{holder}\n")) {
             tracing::debug!(%error, "could not note the lock holder");
         }
         Ok(Self {
@@ -72,9 +69,16 @@ impl DeviceLock {
     }
 }
 
+/// Where the holder of the lock at `path` is noted.
+fn holder_path(path: &Path) -> PathBuf {
+    let mut name = OsString::from(path.as_os_str());
+    name.push(".holder");
+    PathBuf::from(name)
+}
+
 impl Drop for DeviceLock {
     fn drop(&mut self) {
-        let _ = self.file.set_len(0);
+        let _ = std::fs::remove_file(holder_path(&self.path));
         let _ = self.file.unlock();
     }
 }
@@ -96,5 +100,27 @@ mod tests {
         );
         drop(first);
         DeviceLock::acquire(&path, "pid 2 (download-all)").unwrap();
+    }
+
+    #[test]
+    fn a_holder_that_left_no_note_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.lock");
+        let _first = DeviceLock::acquire(&path, "pid 1 (watch)").unwrap();
+        std::fs::remove_file(holder_path(&path)).unwrap();
+        let error = DeviceLock::acquire(&path, "pid 2").unwrap_err();
+        assert!(
+            matches!(&error, Error::Locked { holder } if holder == "unknown"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn releasing_removes_the_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.lock");
+        drop(DeviceLock::acquire(&path, "pid 1 (watch)").unwrap());
+        assert!(path.exists());
+        assert!(!holder_path(&path).exists());
     }
 }
