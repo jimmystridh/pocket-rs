@@ -1,0 +1,40 @@
+[package]
+name = "pocket-voice-recorder-cli"
+description = "`pocket`: a command line for the Pocket AI voice recorder. Pair, list, download over BLE or WiFi, delete safely, watch for new recordings."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "pocket"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+dialoguer.workspace = true
+indicatif.workspace = true
+jiff.workspace = true
+pocket-voice-recorder = { workspace = true, features = ["ble"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "process"] }
+toml.workspace = true
+toml_edit.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+pocket-voice-recorder = { workspace = true, features = ["ble", "simulator"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,6 @@
+/target
+/.upstream-cache
+*.part
+.DS_Store
+# Real-device test settings never belong in the repository.
+/hw.env

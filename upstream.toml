@@ -1,0 +1,120 @@
+# What this project is ported from, and how far the port has been checked.
+#
+# `cargo xtask upstream` compares `commit` with upstream's default branch and
+# lists the commits since, sorted into in-scope and out-of-scope by the globs
+# below. `cargo xtask upstream --diff` adds the in-scope diffs, and
+# `cargo xtask upstream --bump` moves `commit` once the changes are reviewed
+# and ported (see CONTRIBUTING.md, "Resyncing with upstream").
+
+[upstream]
+name = "pocket-libre"
+repo = "https://github.com/shahcolate/pocket-libre"
+# The commit every file below was last reviewed against.
+commit = "2d2094e6f50d11d3be8ec59ca802e38f4fefe9aa"
+# Compared against the remote's default branch (its HEAD), whatever it is called.
+ref = "HEAD"
+
+[scope]
+# Upstream files whose changes may need porting. Globs, matched against the
+# path in the upstream repository.
+in = [
+    "PROTOCOL.md",
+    "SECURITY.md",
+    "README.md",
+    "CHANGELOG.md",
+    "src/pocket_libre/protocol.py",
+    "src/pocket_libre/commands.py",
+    "src/pocket_libre/wifi.py",
+    "src/pocket_libre/hostwifi.py",
+    "src/pocket_libre/mp3repair.py",
+    "src/pocket_libre/watch.py",
+    "src/pocket_libre/scanner.py",
+    "src/pocket_libre/explorer.py",
+    "src/pocket_libre/sniffer.py",
+    "src/pocket_libre/probe.py",
+    "src/pocket_libre/doctor.py",
+    "src/pocket_libre/config.py",
+    "src/pocket_libre/cli.py",
+    "tests/test_commands.py",
+    "tests/test_download.py",
+    "tests/test_delete.py",
+    "tests/test_pair.py",
+    "tests/test_wifi.py",
+    "tests/test_wifi_transfer.py",
+    "tests/test_repair.py",
+    "tests/test_watch.py",
+    "tests/test_config.py",
+    "tests/test_cli.py",
+    "tests/test_doctor.py",
+]
+# Deliberately not ported: transcription, speaker labels, language models and
+# the web UI. Listed so a change there is reported as out of scope rather than
+# unknown. cli.py, doctor.py and README.md are in scope even though parts of
+# them are not.
+out = [
+    "src/pocket_libre/web/**",
+    "src/pocket_libre/transcribe.py",
+    "src/pocket_libre/diarize.py",
+    "src/pocket_libre/summarize.py",
+    "src/pocket_libre/analyze.py",
+    "src/pocket_libre/llm.py",
+    "src/pocket_libre/pricing.py",
+    "src/pocket_libre/pipeline.py",
+    "src/pocket_libre/search.py",
+    "src/pocket_libre/capture.py",
+    "src/pocket_libre/audio.py",
+    "src/pocket_libre/__init__.py",
+    "tests/test_web.py",
+    "tests/test_llm.py",
+    "tests/test_pipeline.py",
+    "tests/test_search.py",
+    "pyproject.toml",
+    "requirements-test.txt",
+    "CONTRIBUTING.md",
+    ".github/**",
+]
+
+# Where each in-scope upstream file landed. `cargo xtask upstream` prints these
+# next to every commit that touches the file. PORTING.md has the per-function
+# and per-test detail.
+[map]
+"PROTOCOL.md" = ["docs/protocol.md"]
+"SECURITY.md" = ["SECURITY.md"]
+"README.md" = ["README.md"]
+"CHANGELOG.md" = ["CHANGELOG.md"]
+"src/pocket_libre/protocol.py" = ["crates/pocket-voice-recorder/src/protocol/mod.rs"]
+"src/pocket_libre/commands.py" = [
+    "crates/pocket-voice-recorder/src/protocol/",
+    "crates/pocket-voice-recorder/src/types.rs",
+    "crates/pocket-voice-recorder/src/session.rs",
+    "crates/pocket-voice-recorder/src/ble_download.rs",
+    "crates/pocket-voice-recorder/src/download.rs",
+    "crates/pocket-voice-recorder/src/store.rs",
+    "crates/pocket-voice-recorder/src/ble/",
+]
+"src/pocket_libre/wifi.py" = ["crates/pocket-voice-recorder/src/wifi/"]
+"src/pocket_libre/hostwifi.py" = ["crates/pocket-voice-recorder/src/wifi/host/"]
+"src/pocket_libre/mp3repair.py" = ["crates/pocket-voice-recorder/src/repair.rs"]
+"src/pocket_libre/watch.py" = ["crates/pocket-voice-recorder/src/watch.rs"]
+"src/pocket_libre/scanner.py" = ["crates/pocket-voice-recorder/src/types.rs", "crates/pocket-voice-recorder-cli/src/commands/scan.rs"]
+"src/pocket_libre/explorer.py" = ["crates/pocket-voice-recorder/src/ble/diagnostics.rs"]
+"src/pocket_libre/sniffer.py" = ["crates/pocket-voice-recorder/src/ble/diagnostics.rs"]
+"src/pocket_libre/probe.py" = ["crates/pocket-voice-recorder/src/ble/diagnostics.rs"]
+"src/pocket_libre/doctor.py" = ["crates/pocket-voice-recorder-cli/src/commands/doctor.rs"]
+"src/pocket_libre/config.py" = ["crates/pocket-voice-recorder-cli/src/config.rs"]
+"src/pocket_libre/cli.py" = [
+    "crates/pocket-voice-recorder-cli/src/",
+    "crates/pocket-voice-recorder/src/cleanup.rs",
+    "crates/pocket-voice-recorder/src/pair.rs",
+]
+"tests/test_commands.py" = ["PORTING.md#tests"]
+"tests/test_download.py" = ["PORTING.md#tests"]
+"tests/test_delete.py" = ["PORTING.md#tests"]
+"tests/test_pair.py" = ["PORTING.md#tests"]
+"tests/test_wifi.py" = ["PORTING.md#tests"]
+"tests/test_wifi_transfer.py" = ["PORTING.md#tests"]
+"tests/test_repair.py" = ["PORTING.md#tests"]
+"tests/test_watch.py" = ["PORTING.md#tests"]
+"tests/test_config.py" = ["PORTING.md#tests"]
+"tests/test_cli.py" = ["PORTING.md#tests"]
+"tests/test_doctor.py" = ["PORTING.md#tests"]
