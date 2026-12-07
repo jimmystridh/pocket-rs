@@ -51,6 +51,41 @@ pub fn verbosity(args: &[OsString]) -> u8 {
     Cli::try_parse_from(args).map_or(0, |cli| cli.global.verbose)
 }
 
+/// The device and folder `pocket` is configured for, for front ends other than the
+/// command line (the menu bar app).
+#[derive(Debug, Clone)]
+pub struct Configured {
+    /// The config file read.
+    pub config_path: PathBuf,
+    /// The device's address.
+    pub address: String,
+    /// Its session key.
+    pub key: SessionKey,
+    /// Where recordings go.
+    pub store: Store,
+    /// The device lock `pocket` commands take.
+    pub lock_path: PathBuf,
+}
+
+/// Reads the configuration as `pocket` would without flags: `POCKET_CONFIG` or the
+/// default file, then the environment over it.
+pub fn configured(vars: &Vars) -> Result<Configured> {
+    let config_path = match vars.get("POCKET_CONFIG") {
+        Some(path) => vars.expand(Path::new(path)),
+        None => vars.config_path()?,
+    };
+    let file = ConfigFile::load(&config_path)?;
+    let settings = Settings::resolve(&file, vars, None, None)
+        .with_context(|| format!("in {}", config_path.display()))?;
+    Ok(Configured {
+        address: settings.require_address()?.to_owned(),
+        key: settings.require_key()?,
+        store: Store::new(settings.output_dir(None, vars)).with_layout(settings.output_layout),
+        lock_path: vars.lock_path()?,
+        config_path,
+    })
+}
+
 /// How a run ended without a result to print.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {

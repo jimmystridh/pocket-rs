@@ -110,3 +110,17 @@ async fn a_broken_config_is_reported() {
         run.err
     );
 }
+
+#[test]
+fn other_front_ends_read_the_same_configuration() {
+    let env = Env::with(SimulatedPocket::new());
+    let configured = crate::configured(&env.vars).unwrap();
+    assert_eq!(configured.address, SimulatedPocket::ADDRESS);
+    assert_eq!(configured.key.expose(), SimulatedPocket::KEY);
+    assert_eq!(configured.store.root(), env.output());
+    assert_eq!(configured.config_path, env.config_path());
+
+    let unconfigured = Env::unconfigured(SimulatedPocket::new());
+    let error = crate::configured(&unconfigured.vars).unwrap_err();
+    assert!(error.to_string().contains("pocket setup"), "{error}");
+}
