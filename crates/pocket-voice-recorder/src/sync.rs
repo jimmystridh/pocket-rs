@@ -88,6 +88,11 @@ pub struct SyncReport {
     pub saved: Vec<Saved>,
     /// Recordings that failed, with why.
     pub failed: Vec<(Recording, Error)>,
+    /// Recordings left when the run stopped early.
+    pub not_attempted: Vec<Recording>,
+    /// The run stopped because the Bluetooth link was lost; the device may need a
+    /// power-cycle before it connects again.
+    pub link_lost: bool,
 }
 
 /// Lists every recording on the device over a connection of its own.

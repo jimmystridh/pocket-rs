@@ -32,6 +32,10 @@ use crate::link::{Link, LinkEvent, LinkEvents, Transport};
 use crate::protocol::{BLE_BLOCK_SIZE, BYTES_PER_SECOND, COMMAND_PREFIX, WifiStatus};
 use crate::types::Advertisement;
 
+/// The pause after each 4096-byte block over Bluetooth: about 64 KB/s, as the real
+/// device manages to a phone.
+const BLE_BLOCK_INTERVAL: Duration = Duration::from_millis(64);
+
 /// Misbehaviour to script. Counters apply to the next occurrences and count down.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -562,7 +566,7 @@ impl SimulatedPocket {
                 sent += packet.len() as u64;
                 tokio::task::yield_now().await;
             }
-            tokio::time::sleep(Duration::from_millis(2)).await;
+            tokio::time::sleep(BLE_BLOCK_INTERVAL).await;
         }
         let mut state = self.state();
         if state.conn_id() == Some(conn_id)

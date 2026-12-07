@@ -11,7 +11,10 @@
 //! device serves two transfer connections per access point session on 1.8 and one on
 //! 1.7; restarting the access point resets the count. [`WifiSession`] does all of this.
 
+pub mod discover;
 pub mod host;
+mod receive;
+mod session;
 
 use std::future::Future;
 use std::io;
@@ -21,6 +24,11 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use host::{HostWifi, HostWifiError};
+pub use receive::{ReceiveOptions, Received, receive};
+pub use session::{
+    Job, MIN_BATTERY_PERCENT, WifiBatchEvent, WifiEvent, WifiOptions, WifiSession, WifiTransfer,
+    download_each, preflight,
+};
 
 use crate::protocol::{TRANSFER_HOST, TRANSFER_PORT};
 
@@ -38,6 +46,18 @@ pub enum WifiError {
     /// The access point did not come up.
     #[error("{0}")]
     AccessPoint(String),
+    /// This machine could not join the access point, or the device never saw it.
+    #[error("{0}")]
+    Join(String),
+    /// The firmware is not known to support WiFi transfer.
+    #[error(
+        "this device runs firmware {0}; WiFi transfer works on firmware 1.7 and 1.8, and \
+         other firmware may behave differently"
+    )]
+    UnsupportedFirmware(String),
+    /// The battery is too low to run the access point.
+    #[error("the battery is at {0}%; the device needs more than 10% for a WiFi transfer")]
+    LowBattery(u8),
     /// The transfer socket did not accept a connection.
     #[error("{0}")]
     Connect(String),

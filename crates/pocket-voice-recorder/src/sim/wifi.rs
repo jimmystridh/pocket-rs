@@ -176,10 +176,17 @@ impl AsyncRead for SimStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        if self.reset.load(Ordering::SeqCst) {
-            return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+        // What arrived before the reset is still delivered; the reset shows once the
+        // buffer is drained.
+        let before = buf.filled().len();
+        let reset = self.reset.load(Ordering::SeqCst);
+        match Pin::new(&mut self.inner).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) if reset && buf.filled().len() == before => {
+                Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+            }
+            Poll::Pending if reset => Poll::Ready(Err(io::ErrorKind::ConnectionReset.into())),
+            other => other,
         }
-        Pin::new(&mut self.inner).poll_read(cx, buf)
     }
 }
 

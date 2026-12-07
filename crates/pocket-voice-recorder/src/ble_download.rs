@@ -19,10 +19,6 @@ pub(crate) enum AudioSink {
     #[default]
     Off,
     /// Subscribed only so a transfer runs (the WiFi path switches it away).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the WiFi session arrives in M6")
-    )]
     Discard {
         /// Bytes thrown away.
         bytes: u64,
@@ -253,7 +249,6 @@ impl<L: Link> Pocket<L> {
     /// A transfer runs only while something is subscribed (without a subscriber the
     /// device ends it at once with `MCU&OFF`), and switching a transfer to WiFi needs a
     /// running one, so the WiFi path subscribes and discards.
-    #[expect(dead_code, reason = "the WiFi session arrives in M6")]
     pub(crate) async fn start_audio_sink(&self) -> Result<()> {
         *self.core.mailbox.audio() = AudioSink::Discard { bytes: 0 };
         self.core
