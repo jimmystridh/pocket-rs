@@ -138,6 +138,64 @@ async fn an_unconfirmed_delete_is_reported_and_fails_the_run() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_delete_that_cannot_be_confirmed_fails_the_run() {
+    let env = Env::with(two_recordings());
+    env.run(&["download", "--date", DATE, "--timestamp", NAME])
+        .await
+        .ok();
+    env.pocket().faults(|f| {
+        f.complete_listings_first = 1;
+        f.truncated_listings = 100;
+    });
+    let run = env
+        .run(&["delete", "--date", DATE, "--timestamp", NAME, "--yes"])
+        .await
+        .failed(1);
+    assert!(run.err.contains("could not confirm that"), "{}", run.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_downloaded_pass_that_cannot_confirm_counts_nothing_as_deleted() {
+    let env = Env::with(SimulatedPocket::new().with_recording(DATE, NAME, 3));
+    env.run(&["download-all"]).await.ok();
+    env.pocket().faults(|f| {
+        // One listing to find what is downloaded, one to check before deleting.
+        f.complete_listings_first = 2;
+        f.truncated_listings = 100;
+    });
+    let run = env
+        .run(&["delete", "--downloaded", "--yes"])
+        .await
+        .failed(1);
+    assert!(run.err.contains("could not confirm that"), "{}", run.text());
+    assert!(
+        run.text().contains("0 of 1 recording(s) deleted"),
+        "{}",
+        run.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn delete_downloaded_asks_first() {
+    let env = Env::with(two_recordings());
+    env.run(&["download-all"]).await.ok();
+    let run = env
+        .answering(&["delete", "--downloaded"], [No])
+        .await
+        .failed(1);
+    assert_eq!(run.asked.len(), 1);
+    assert_eq!(env.pocket().recording_ids().len(), 2);
+    assert!(
+        env.pocket()
+            .commands()
+            .iter()
+            .all(|c| !c.starts_with("APP&D&")),
+        "{:?}",
+        env.pocket().commands()
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_delete_pass_that_cannot_connect_says_what_to_do() {
     let env = Env::with(two_recordings());
     env.run(&["download-all"]).await.ok();

@@ -421,6 +421,47 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_copy_that_is_gone_is_neither_complete_nor_downloaded() {
+        let (_dir, store) = store();
+        let saved = store.save(&rec(30), b"audio", true, Via::Ble).unwrap();
+        fs::remove_file(&saved.path).unwrap();
+        assert!(!store.has_complete_copy(&rec(30)));
+        assert!(store.needs_download(&rec(30).id));
+    }
+
+    #[test]
+    fn an_empty_copy_is_never_complete() {
+        let (_dir, store) = store();
+        store.save(&rec(30), b"", true, Via::Ble).unwrap();
+        assert!(!store.has_complete_copy(&rec(30)));
+    }
+
+    #[test]
+    fn an_unverified_download_replaces_an_older_verified_record() {
+        let (_dir, store) = store();
+        store.save(&rec(30), b"audio", true, Via::Ble).unwrap();
+        let saved = store.save(&rec(30), b"aud", false, Via::Ble).unwrap();
+        assert!(!Sidecar::read(&saved.path).unwrap().verified);
+        assert!(!store.has_complete_copy(&rec(30)));
+        assert!(store.needs_download(&rec(30).id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sidecar_is_as_readable_as_the_recording() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (_dir, store) = store();
+        let saved = store.save(&rec(30), b"audio", true, Via::Ble).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode(&Sidecar::path_for(&saved.path)),
+            mode(&saved.path),
+            "a tool that can read the recordings can read their records"
+        );
+    }
+
+    #[test]
     fn sidecar_round_trips_through_json() {
         let sidecar = Sidecar::describe(b"x", &rec(30), true, Via::Wifi);
         let json = serde_json::to_string(&sidecar).unwrap();

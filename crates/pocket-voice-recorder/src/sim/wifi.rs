@@ -122,6 +122,14 @@ pub(super) fn switch_to_wifi(sim: &SimulatedPocket, state: &mut State, conn_id: 
         });
         return;
     };
+    if state.faults.silent_wifi_transfers > 0 {
+        state.faults.silent_wifi_transfers -= 1;
+        tokio::spawn(async move {
+            let _held_open = socket;
+            std::future::pending::<()>().await;
+        });
+        return;
+    }
     let reset = state.faults.wifi_resets.pop_front();
     let marker = if state.faults.missing_end_markers > 0 {
         state.faults.missing_end_markers -= 1;

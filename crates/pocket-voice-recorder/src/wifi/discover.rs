@@ -238,4 +238,70 @@ mod tests {
         assert!(scan.open.contains(&port), "{scan:?}");
         assert_eq!(seen.len(), scan.open.len());
     }
+
+    async fn listener() -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept = tokio::spawn(async move {
+            loop {
+                let _ = listener.accept().await;
+            }
+        });
+        (port, accept)
+    }
+
+    async fn closed_port() -> u16 {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn only(port: u16) -> ScanOptions {
+        ScanOptions {
+            ports: port..=port,
+            timeout: Duration::from_millis(500),
+            workers: 4,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_is_a_clean_negative() {
+        let port = closed_port().await;
+        let scan = scan_ports(Ipv4Addr::LOCALHOST, &only(port), |_| {}).await;
+        assert_eq!(
+            scan,
+            PortScan {
+                host: Ipv4Addr::LOCALHOST,
+                open: Vec::new(),
+                scanned: 1,
+                reliable: true,
+                error: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn open_ports_come_back_ascending() {
+        let (a, accept_a) = listener().await;
+        let (b, accept_b) = listener().await;
+        let options = ScanOptions {
+            ports: a.min(b)..=a.max(b),
+            timeout: Duration::from_millis(500),
+            workers: 16,
+        };
+        let scan = scan_ports(Ipv4Addr::LOCALHOST, &options, |_| {}).await;
+        accept_a.abort();
+        accept_b.abort();
+        let mine: Vec<u16> = scan
+            .open
+            .iter()
+            .copied()
+            .filter(|p| *p == a || *p == b)
+            .collect();
+        assert_eq!(mine, [a.min(b), a.max(b)]);
+        assert!(scan.open.is_sorted(), "{:?}", scan.open);
+    }
 }

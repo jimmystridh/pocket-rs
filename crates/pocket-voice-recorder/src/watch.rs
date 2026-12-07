@@ -263,6 +263,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_backoff_starts_over_after_the_device_was_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = SimulatedPocket::new();
+        sim.set_advertising(false);
+        let mut log = Vec::new();
+        let device = sim.clone();
+        watch(
+            &sim,
+            SimulatedPocket::ADDRESS,
+            &key(),
+            &Store::new(dir.path()),
+            &options(4),
+            |e| match e {
+                WatchEvent::Absent { next_check } => {
+                    log.push(format!("absent {}", next_check.as_secs()));
+                    if next_check.as_secs() == 120 {
+                        device.set_advertising(true);
+                    }
+                }
+                WatchEvent::Synced(_) => {
+                    log.push("synced".into());
+                    device.set_advertising(false);
+                }
+                _ => {}
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(log, ["absent 60", "absent 120", "synced", "absent 60"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_refused_key_stops_the_watch() {
         let dir = tempfile::tempdir().unwrap();
         let sim = SimulatedPocket::new();

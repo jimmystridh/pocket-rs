@@ -84,17 +84,25 @@ pub(crate) struct Sim {
     /// Ctrl-C this long after the command starts.
     pub interrupt_after: Option<Duration>,
     pub backends: Arc<Mutex<Vec<BackendKind>>>,
+    /// No Bluetooth adapter: the transport cannot be made.
+    pub no_adapter: bool,
 }
 
 impl Sim {
     fn new(pocket: SimulatedPocket) -> Self {
+        let system = FakeSystem::default();
+        system.reply(
+            "bluetoothctl",
+            CommandOutput::ok("Controller 00:11:22:33:44:55 (public)\n\tPowered: yes\n"),
+        );
         Self {
             host: pocket.host_wifi(),
             dialer: pocket.dialer(),
             pocket,
-            system: FakeSystem::default(),
+            system,
             interrupt_after: None,
             backends: Arc::default(),
+            no_adapter: false,
         }
     }
 }
@@ -106,6 +114,7 @@ impl Platform for Sim {
     type System = FakeSystem;
 
     async fn transport(&self) -> Result<&SimulatedPocket> {
+        anyhow::ensure!(!self.no_adapter, "no Bluetooth adapter found");
         Ok(&self.pocket)
     }
 
@@ -295,6 +304,19 @@ pub(crate) fn files_below(dir: &Path) -> Vec<String> {
     walk(dir, dir, &mut found);
     found.sort();
     found
+}
+
+/// What a download from firmware 1.8.9 saved before upstream #42: the last 192 bytes of
+/// every full 4096-byte block twice.
+pub(crate) fn with_duplicates(clean: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for block in clean.chunks(4096) {
+        out.extend_from_slice(block);
+        if block.len() == 4096 {
+            out.extend_from_slice(&block[block.len() - 192..]);
+        }
+    }
+    out
 }
 
 pub(crate) fn two_recordings() -> SimulatedPocket {

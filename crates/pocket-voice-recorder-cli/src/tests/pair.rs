@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use pocket_voice_recorder::Advertisement;
 use pocket_voice_recorder::sim::SimulatedPocket;
 
 use super::{Env, NONE, No, Yes};
@@ -217,4 +218,39 @@ async fn ctrl_c_before_the_key_is_sent_restores_the_config() {
         .failed(130);
     assert!(!env.config_path().exists());
     assert_eq!(env.pocket().key(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_key_is_saved_before_it_is_sent() {
+    let mut env = Env::unconfigured(reset());
+    // The device takes the key at once and drops the link a second later; stop then.
+    env.sim.interrupt_after = Some(Duration::from_millis(500));
+    env.run(&[
+        "pair",
+        "--address",
+        SimulatedPocket::ADDRESS,
+        "--new-key",
+        "NEWKEY0123456789",
+    ])
+    .await
+    .failed(130);
+    assert_eq!(env.pocket().key().as_deref(), Some("NEWKEY0123456789"));
+    assert_eq!(configured_key(&env).as_deref(), Some("NEWKEY0123456789"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn several_pockets_in_range_need_an_address() {
+    let other = Advertisement {
+        address: "11111111-2222-3333-4444-555555555555".to_owned(),
+        name: Some("PKT01_BLUE_OTHER001".to_owned()),
+        rssi: Some(-70),
+    };
+    let env = Env::unconfigured(reset().with_neighbour(other.clone()));
+    let run = env.run(&["pair"]).await.failed(1);
+    assert!(run.err.contains("several Pockets"), "{}", run.err);
+    assert!(run.err.contains(SimulatedPocket::ADDRESS), "{}", run.err);
+    assert!(run.err.contains(&other.address), "{}", run.err);
+    assert_eq!(env.pocket().commands(), NONE);
+    assert_eq!(env.pocket().key(), None);
+    assert!(!env.config_path().exists());
 }

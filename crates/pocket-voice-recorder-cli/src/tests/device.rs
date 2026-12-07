@@ -125,6 +125,46 @@ async fn usb_with_a_refused_key_fails() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn usb_asks_again_when_the_switch_reply_has_no_state() {
+    let env = Env::new();
+    env.pocket().faults(|f| f.stateless_usb_replies = 1);
+    let run = env.run(&["usb", "on"]).await.ok();
+    assert!(run.out.contains("USB mass storage: on"), "{}", run.out);
+    let usb: Vec<String> = env
+        .pocket()
+        .commands()
+        .into_iter()
+        .filter(|c| c.contains("USB"))
+        .collect();
+    assert_eq!(usb, ["APP&USB&1", "APP&GET&USB"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn usb_that_does_not_switch_fails() {
+    let env = Env::new();
+    env.pocket().faults(|f| f.stuck_usb = true);
+    let run = env.run(&["usb", "on"]).await.failed(1);
+    assert!(run.out.contains("USB mass storage: off"), "{}", run.out);
+    assert!(
+        run.err.contains("did not switch USB mass storage on"),
+        "{}",
+        run.err
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn usb_without_an_answer_fails() {
+    let env = Env::new();
+    env.pocket().faults(|f| f.silent_usb_queries = 1);
+    let run = env.run(&["usb"]).await.failed(1);
+    assert!(
+        run.err.contains("did not report a USB state"),
+        "{}",
+        run.err
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn list_shows_recordings_and_their_copies() {
     let env = Env::with(two_recordings());
     let run = env.run(&["list"]).await.ok();

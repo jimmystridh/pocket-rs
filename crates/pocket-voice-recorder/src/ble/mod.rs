@@ -320,26 +320,65 @@ pub fn address_of(peripheral: &Peripheral) -> String {
 /// preference without pairing. Best effort, once per address per process: older BlueZ
 /// versions lack the setting (upstream #38, #41).
 async fn prefer_le_bearer(address: &str) {
-    static DONE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    if !cfg!(target_os = "linux") {
-        return;
+    if cfg!(target_os = "linux") && first_time_for(address) {
+        run_bounded(
+            "bluetoothctl",
+            &["--timeout", "5", "bearer", address, "le"],
+            Duration::from_secs(6),
+        )
+        .await;
     }
-    let first_time = DONE
-        .get_or_init(Mutex::default)
+}
+
+/// True the first time this process asks about `address` (in any letter case).
+fn first_time_for(address: &str) -> bool {
+    static DONE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    DONE.get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(address.to_uppercase());
-    if !first_time {
-        return;
-    }
-    let child = tokio::process::Command::new("bluetoothctl")
-        .args(["--timeout", "5", "bearer", address, "le"])
+        .insert(address.to_uppercase())
+}
+
+/// Runs `program` silently, killing it if it is still running after `limit`. Whether it
+/// ran, and how it ended, does not matter to the caller.
+async fn run_bounded(program: &str, args: &[&str], limit: Duration) {
+    let child = tokio::process::Command::new(program)
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn();
     if let Ok(mut child) = child {
-        let _ = tokio::time::timeout(Duration::from_secs(6), child.wait()).await;
+        let _ = tokio::time::timeout(limit, child.wait()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_address_is_asked_about_once() {
+        assert!(first_time_for("aa:bb:cc:dd:ee:01"));
+        assert!(!first_time_for("AA:BB:CC:DD:EE:01"));
+        assert!(first_time_for("AA:BB:CC:DD:EE:02"));
+    }
+
+    #[tokio::test]
+    async fn a_program_that_never_exits_is_given_up_on() {
+        let started = std::time::Instant::now();
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "60", "127.0.0.1"])
+        } else {
+            ("sleep", &["60"])
+        };
+        run_bounded(program, args, Duration::from_millis(200)).await;
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_missing_program_is_not_an_error() {
+        run_bounded("no-such-program-for-pocket", &[], Duration::from_secs(1)).await;
     }
 }

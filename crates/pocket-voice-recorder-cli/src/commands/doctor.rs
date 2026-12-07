@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::Result;
 use pocket_voice_recorder::repair::remove_duplicates;
 use pocket_voice_recorder::store::Sidecar;
-use pocket_voice_recorder::wifi::host::{BackendKind, System};
+use pocket_voice_recorder::wifi::host::{BackendKind, CommandOutput, System};
 use pocket_voice_recorder::{
     Error, Firmware, FirmwareSupport, Pocket, SessionKey, Transport, group_thousands, same_address,
 };
@@ -278,7 +278,12 @@ async fn check_adapter(system: &impl System) -> Option<Check> {
             Duration::from_secs(8),
         )
         .await;
-    Some(if out.code == 127 {
+    Some(adapter_status(&out))
+}
+
+/// What `bluetoothctl show` says about the adapter.
+fn adapter_status(out: &CommandOutput) -> Check {
+    if out.code == 127 {
         check(
             "Bluetooth",
             Status::Warn,
@@ -296,7 +301,7 @@ async fn check_adapter(system: &impl System) -> Option<Check> {
             .fix("bluetoothctl power on  (and rfkill unblock bluetooth if it is blocked)")
     } else {
         check("Bluetooth", Status::Ok, "Adapter on")
-    })
+    }
 }
 
 async fn check_scan<P: Platform>(ctx: &Ctx<'_, P>, seconds: u64) -> Check {
@@ -602,4 +607,36 @@ pub async fn run<P: Platform>(ctx: &mut Ctx<'_, P>, args: &DoctorArgs) -> Result
         }
     }
     render(&ui, &checks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(code: i32, stdout: &str) -> (Status, String) {
+        let out = if code == 0 {
+            CommandOutput::ok(stdout)
+        } else {
+            CommandOutput::failed(code, "")
+        };
+        let check = adapter_status(&out);
+        (check.status, check.message)
+    }
+
+    #[test]
+    fn the_adapter_check_reads_bluetoothctl() {
+        let powered = "Controller 00:11:22:33:44:55 (public)\n\tPowered: yes\n";
+        assert_eq!(status(0, powered).0, Status::Ok);
+        let off = "Controller 00:11:22:33:44:55 (public)\n\tPowered: no\n";
+        assert_eq!(
+            status(0, off),
+            (Status::Fail, "The Bluetooth adapter is off".into())
+        );
+        assert_eq!(
+            status(0, ""),
+            (Status::Fail, "No Bluetooth adapter found".into())
+        );
+        assert_eq!(status(127, "").0, Status::Warn);
+        assert_eq!(status(1, "").0, Status::Warn);
+    }
 }

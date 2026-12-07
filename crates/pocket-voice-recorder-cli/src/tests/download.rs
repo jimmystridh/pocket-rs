@@ -120,6 +120,26 @@ async fn download_all_fetches_everything_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn download_all_counts_only_what_it_downloaded() {
+    let env = Env::with(two_recordings().with_recording(DATE, OTHER, 2));
+    let existing = env.recording_path(DATE, NAME);
+    std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+    std::fs::write(&existing, b"put here by another tool").unwrap();
+    let run = env.run(&["download-all"]).await.ok();
+    assert!(
+        run.out
+            .contains("2 recording(s) to download (1 already downloaded)"),
+        "{}",
+        run.out
+    );
+    assert!(run.out.contains("2 downloaded, 0 failed"), "{}", run.out);
+    assert_eq!(
+        std::fs::read(&existing).unwrap(),
+        b"put here by another tool"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn download_all_on_an_empty_device() {
     let env = Env::new();
     let run = env.run(&["download-all"]).await.ok();

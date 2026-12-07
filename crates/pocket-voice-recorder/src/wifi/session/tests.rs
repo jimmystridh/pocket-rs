@@ -256,6 +256,33 @@ async fn a_reset_mid_file_fails_the_file_without_a_retry() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_switch_that_sends_nothing_is_not_retried() {
+    let sim = device("1.8.9", 1);
+    sim.faults(|f| f.silent_wifi_transfers = 1);
+    let pocket = pocket(&sim).await;
+    let (session, Rig { events, .. }) = start(&pocket, &sim, options("1.8.9")).await;
+    let mut session = session.unwrap();
+    let error = session.download(&rec(&names(1)[0], 20)).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Wifi(WifiError::Transfer(m)) if m.starts_with("no data")),
+        "{error}"
+    );
+    assert_eq!(
+        count(&events, |e| matches!(e, WifiEvent::Retrying { .. })),
+        0
+    );
+    assert_eq!(
+        sim.commands()
+            .iter()
+            .filter(|c| c.as_str() == "APP&U&WIFI")
+            .count(),
+        1
+    );
+    assert_eq!(session.ap_starts(), 1);
+    session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_retry_that_is_also_dropped_fails() {
     let sim = device("1.8.9", 1);
     let reset = WifiReset {
@@ -411,6 +438,34 @@ async fn a_transfer_error_with_the_link_up_moves_on() {
     assert_eq!(report.saved.len(), 1);
     assert!(!report.link_lost);
     assert!(!jobs(dir.path(), &names(2))[0].path.exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_cannot_be_written_is_not_fetched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let sim = device("1.8.9", 2);
+    let pocket = pocket(&sim).await;
+    let (session, _rig) = start(&pocket, &sim, options("1.8.9")).await;
+    let mut session = session.unwrap();
+    let mut jobs = jobs(dir.path(), &names(2));
+    let blocker = dir.path().join("a file, not a folder");
+    std::fs::write(&blocker, b"").unwrap();
+    jobs[0].path = blocker.join("unwritable.mp3");
+    let report = download_each(&mut session, &jobs, |_| {}).await;
+    let starts = session.ap_starts();
+    session.close().await.unwrap();
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.saved.len(), 1);
+    assert!(!report.link_lost);
+    assert_eq!(
+        sim.commands()
+            .iter()
+            .filter(|c| c.as_str() == "APP&U&WIFI")
+            .count(),
+        2,
+        "one switch per file"
+    );
+    assert_eq!(starts, 1, "two files fit one access point session on 1.8");
 }
 
 #[tokio::test(start_paused = true)]

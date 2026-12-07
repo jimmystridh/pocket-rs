@@ -2,20 +2,7 @@
 
 use pocket_voice_recorder::sim::SimulatedPocket;
 
-use super::{DATE, Env, NAME};
-
-/// What a download from firmware 1.8.9 saved before upstream #42: the last 192 bytes of
-/// every full 4096-byte block twice.
-fn with_duplicates(clean: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for block in clean.chunks(4096) {
-        out.extend_from_slice(block);
-        if block.len() == 4096 {
-            out.extend_from_slice(&block[block.len() - 192..]);
-        }
-    }
-    out
-}
+use super::{DATE, Env, NAME, with_duplicates};
 
 #[tokio::test]
 async fn repairs_files_and_folders() {

@@ -53,6 +53,8 @@ pub struct Faults {
     pub unannounced_transfers: u32,
     /// The next listings (`LIST&`) end without their `MCU&LIST&<n>` line.
     pub truncated_listings: u32,
+    /// Listings answered in full before `truncated_listings` starts.
+    pub complete_listings_first: u32,
     /// The next session keys get no answer.
     pub silent_logins: u32,
     /// The next deletes are answered but not carried out.
@@ -76,6 +78,15 @@ pub struct Faults {
     pub wifi_resets: VecDeque<WifiReset>,
     /// The next WiFi transfers end without the end marker.
     pub missing_end_markers: u32,
+    /// The next switches to WiFi are acknowledged, but nothing is ever sent on the open
+    /// connection.
+    pub silent_wifi_transfers: u32,
+    /// The next USB switches are carried out, but answered without a state (`MCU&USB`).
+    pub stateless_usb_replies: u32,
+    /// USB switches are answered with the current state but never carried out.
+    pub stuck_usb: bool,
+    /// The next `APP&GET&USB` queries get no answer.
+    pub silent_usb_queries: u32,
 }
 
 /// How a scripted WiFi transfer ends early.
@@ -121,6 +132,8 @@ struct State {
     usb: bool,
     clock: Option<String>,
     advertising: bool,
+    rssi: i16,
+    neighbours: Vec<Advertisement>,
     recordings: BTreeMap<(String, String), SimRecording>,
     conn: Option<ConnState>,
     next_id: u64,
@@ -195,6 +208,8 @@ impl SimulatedPocket {
                 usb: false,
                 clock: None,
                 advertising: true,
+                rssi: -60,
+                neighbours: Vec::new(),
                 recordings: BTreeMap::new(),
                 conn: None,
                 next_id: 0,
@@ -223,6 +238,13 @@ impl SimulatedPocket {
     #[must_use]
     pub fn with_battery(self, percent: u8) -> Self {
         self.state().battery = percent;
+        self
+    }
+
+    /// Another device advertising nearby, seen by scans but never connected to.
+    #[must_use]
+    pub fn with_neighbour(self, advertisement: Advertisement) -> Self {
+        self.state().neighbours.push(advertisement);
         self
     }
 
@@ -305,6 +327,11 @@ impl SimulatedPocket {
         self.state().advertising = advertising;
     }
 
+    /// Sets the signal strength scans report, in dBm (-60 unless set).
+    pub fn set_rssi(&self, dbm: i16) {
+        self.state().rssi = dbm;
+    }
+
     /// Every command received, in order, as written (`APP&…`).
     pub fn commands(&self) -> Vec<String> {
         self.state().commands.clone()
@@ -349,7 +376,7 @@ impl SimulatedPocket {
         Advertisement {
             address: state.address.clone(),
             name: Some(state.name.clone()),
-            rssi: Some(-60),
+            rssi: Some(state.rssi),
         }
     }
 
@@ -428,10 +455,23 @@ impl SimulatedPocket {
                 state.clock = Some(when.to_owned());
                 state.reply("MCU&T&OK");
             }
-            ("GET", "USB") => state.reply(&format!("MCU&USB&{}", u8::from(state.usb))),
+            ("GET", "USB") => {
+                if state.faults.silent_usb_queries > 0 {
+                    state.faults.silent_usb_queries -= 1;
+                } else {
+                    state.reply(&format!("MCU&USB&{}", u8::from(state.usb)));
+                }
+            }
             ("USB", flag) => {
-                state.usb = flag == "1";
-                state.reply(&format!("MCU&USB&{}", u8::from(state.usb)));
+                if !state.faults.stuck_usb {
+                    state.usb = flag == "1";
+                }
+                if state.faults.stateless_usb_replies > 0 {
+                    state.faults.stateless_usb_replies -= 1;
+                    state.reply("MCU&USB");
+                } else {
+                    state.reply(&format!("MCU&USB&{}", u8::from(state.usb)));
+                }
             }
             ("LIST_DIRS", _) => {
                 let mut dates: Vec<&String> = state.recordings.keys().map(|(d, _)| d).collect();
@@ -454,7 +494,10 @@ impl SimulatedPocket {
                 for line in lines {
                     state.reply(&line);
                 }
-                if state.faults.truncated_listings > 0 {
+                if state.faults.complete_listings_first > 0 {
+                    state.faults.complete_listings_first -= 1;
+                    state.reply(&format!("MCU&LIST&{count:03}"));
+                } else if state.faults.truncated_listings > 0 {
                     state.faults.truncated_listings -= 1;
                 } else {
                     state.reply(&format!("MCU&LIST&{count:03}"));
@@ -588,11 +631,11 @@ impl Transport for SimulatedPocket {
     async fn scan(&self, duration: Duration) -> Result<Vec<Advertisement>> {
         tokio::time::sleep(duration).await;
         let state = self.state();
-        Ok(if state.advertising && state.conn.is_none() {
-            vec![Self::advertisement(&state)]
-        } else {
-            Vec::new()
-        })
+        let mut found = state.neighbours.clone();
+        if state.advertising && state.conn.is_none() {
+            found.insert(0, Self::advertisement(&state));
+        }
+        Ok(found)
     }
 
     async fn find(&self, address: &str, _timeout: Duration) -> Result<Option<Advertisement>> {

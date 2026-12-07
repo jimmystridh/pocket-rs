@@ -455,6 +455,65 @@ mod tests {
     }
 
     #[test]
+    fn empty_values_count_as_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "[device]\naddress = \"FILE\"\nsession_key = \"FILEKEY000000000\"\n",
+        )
+        .unwrap();
+        let file = ConfigFile::load(&path).unwrap();
+        let v = vars(dir.path())
+            .with("POCKET_ADDRESS", "")
+            .with("POCKET_SESSION_KEY", "");
+        let s = Settings::resolve(&file, &v, Some(""), Some("")).unwrap();
+        assert_eq!(s.address.as_deref(), Some("FILE"));
+        assert_eq!(s.require_key().unwrap().expose(), "FILEKEY000000000");
+    }
+
+    fn round_trip(value: &str) -> (String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut file = ConfigFile::load(&path).unwrap();
+        file.set(Setting::OutputDir, value);
+        file.save().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let read = ConfigFile::load(&path).unwrap();
+        (read.get(Setting::OutputDir).unwrap().to_owned(), text)
+    }
+
+    #[test]
+    fn a_windows_path_survives_a_round_trip() {
+        let path = r"C:\Users\me\Pocket";
+        assert_eq!(round_trip(path).0, path);
+    }
+
+    #[test]
+    fn control_characters_survive_a_round_trip() {
+        for value in [
+            r#"has "quotes""#,
+            "line\nbreak",
+            "carriage\rreturn",
+            "tab\there",
+            "mixed \"\\\" \n chaos",
+            "null\0byte",
+        ] {
+            assert_eq!(round_trip(value).0, value, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_cannot_add_sections() {
+        let value = "x\"\n[api]\nanthropic_key = \"stolen";
+        let (read, text) = round_trip(value);
+        assert_eq!(read, value);
+        let doc: DocumentMut = text.parse().unwrap();
+        let tables: Vec<&str> = doc.iter().map(|(name, _)| name).collect();
+        assert_eq!(tables, ["output"], "{text}");
+    }
+
+    #[test]
     fn a_broken_file_says_how_to_recover() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");

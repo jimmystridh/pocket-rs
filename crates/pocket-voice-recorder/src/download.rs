@@ -355,6 +355,18 @@ mod tests {
     }
 
     #[test]
+    fn leading_bytes_count_towards_the_announced_size_and_are_trimmed() {
+        let mut data = vec![0; 4];
+        data.extend(full());
+        let Verdict::Keep { data, verified } = judge(transfer(&data, Some(1004), false), &rec(0))
+        else {
+            panic!("kept");
+        };
+        assert!(verified, "the device's size includes the leading bytes");
+        assert_eq!(data, full());
+    }
+
+    #[test]
     fn nothing_received_is_rejected() {
         assert!(matches!(
             judge(transfer(&[], Some(1000), false), &rec(0)),
