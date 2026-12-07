@@ -33,8 +33,20 @@ pub enum Command {
     GetUsb,
     /// `USB&<0|1>`: switch USB mass storage.
     SetUsb(bool),
-    /// `REC&SECEN`: probably the side switch's position.
+    /// `REC&SECEN`: the side switch's position, answered `REC&CON` or `REC&CALL`.
     SwitchPosition,
+    /// `STA`: start a recording, answered `REC&<position>` and `STA&<name>`.
+    StartRecording,
+    /// `PAU`: pause the recording, answered `PAU`.
+    PauseRecording,
+    /// `RESU`: resume a paused recording, answered `RESU`.
+    ResumeRecording,
+    /// `STO`: stop the recording, answered `STO`; nothing answers it when idle.
+    StopRecording,
+    /// `VER`: probed by the vendor app on connect; firmware 1.8 answers `UNKNOWN`.
+    Version,
+    /// `FEAT`: probed by the vendor app on connect; firmware 1.8 answers `UNKNOWN`.
+    Features,
     /// `LIST_DIRS`: the dates with recordings.
     ListDates,
     /// `LIST&<date>`: the recordings of a date.
@@ -78,6 +90,12 @@ impl Command {
             Self::GetUsb => "GET&USB".to_owned(),
             Self::SetUsb(on) => format!("USB&{}", u8::from(*on)),
             Self::SwitchPosition => "REC&SECEN".to_owned(),
+            Self::StartRecording => "STA".to_owned(),
+            Self::PauseRecording => "PAU".to_owned(),
+            Self::ResumeRecording => "RESU".to_owned(),
+            Self::StopRecording => "STO".to_owned(),
+            Self::Version => "VER".to_owned(),
+            Self::Features => "FEAT".to_owned(),
             Self::ListDates => "LIST_DIRS".to_owned(),
             Self::List(date) => format!("LIST&{date}"),
             Self::Delete(id) => format!("D&{}&{}", id.date, id.name),
@@ -137,6 +155,12 @@ mod tests {
             (Command::WifiStatus, "APP&WIFIS"),
             (Command::WifiPing, "APP&WPING"),
             (Command::SwitchPosition, "APP&REC&SECEN"),
+            (Command::StartRecording, "APP&STA"),
+            (Command::PauseRecording, "APP&PAU"),
+            (Command::ResumeRecording, "APP&RESU"),
+            (Command::StopRecording, "APP&STO"),
+            (Command::Version, "APP&VER"),
+            (Command::Features, "APP&FEAT"),
         ];
         for (command, expected) in cases {
             assert_eq!(encoded(&command), expected);

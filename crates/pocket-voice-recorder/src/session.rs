@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -66,6 +66,11 @@ impl Default for Timing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Mark(usize);
 
+impl Mark {
+    /// Before the first message of a connection.
+    pub const START: Self = Self(0);
+}
+
 /// A message and when it arrived.
 #[derive(Debug, Clone)]
 pub struct Received {
@@ -80,18 +85,74 @@ pub struct Received {
 pub(crate) struct Mailbox {
     messages: Mutex<Vec<Received>>,
     pub(crate) audio: Mutex<AudioSink>,
+    /// Audio that no download takes: a recording, streamed live as it is made. Taken on
+    /// disconnect, which ends every [`LiveAudio`](crate::recording::LiveAudio).
+    live: Mutex<Option<broadcast::Sender<Vec<u8>>>>,
+    /// Stay subscribed to audio after a download, for the live stream.
+    keep_audio: AtomicBool,
+    /// Whether a recording is under way (paused or not), as last reported.
+    recording: Mutex<Option<DeviceState>>,
     disconnected: AtomicBool,
     changed: watch::Sender<u64>,
 }
+
+/// Live audio packets buffered for a slow listener: about two minutes.
+const LIVE_BUFFER: usize = 4096;
 
 impl Mailbox {
     fn new() -> Self {
         Self {
             messages: Mutex::new(Vec::new()),
             audio: Mutex::new(AudioSink::Off),
+            live: Mutex::new(Some(broadcast::Sender::new(LIVE_BUFFER))),
+            keep_audio: AtomicBool::new(false),
+            recording: Mutex::new(None),
             disconnected: AtomicBool::new(false),
             changed: watch::Sender::new(0),
         }
+    }
+
+    fn live(&self) -> MutexGuard<'_, Option<broadcast::Sender<Vec<u8>>>> {
+        self.live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A receiver of live audio, unless the connection is gone.
+    pub(crate) fn listen(&self) -> Option<broadcast::Receiver<Vec<u8>>> {
+        self.live().as_ref().map(broadcast::Sender::subscribe)
+    }
+
+    pub(crate) fn keep_audio(&self) {
+        self.keep_audio.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn keeps_audio(&self) -> bool {
+        self.keep_audio.load(Ordering::SeqCst)
+    }
+
+    /// What the device was last known to be doing, from its events and `STE` answers.
+    pub(crate) fn recording(&self) -> Option<DeviceState> {
+        *self
+            .recording
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn track(&self, message: &Message) {
+        let state = match message {
+            Message::RecordingStarted(_)
+            | Message::RecordingResumed
+            | Message::RecordingInProgress { .. } => DeviceState::Recording,
+            Message::RecordingPaused => DeviceState::Paused,
+            Message::RecordingStopped => DeviceState::Idle,
+            Message::State(code) => DeviceState::from(*code),
+            _ => return,
+        };
+        *self
+            .recording
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state);
     }
 
     fn bump(&self) {
@@ -126,15 +187,22 @@ impl Mailbox {
                 let mut messages = self.messages();
                 for part in split_messages(&text) {
                     tracing::trace!(reply = part, "received");
-                    messages.push(Received {
-                        at: now,
-                        message: Message::parse(part),
-                    });
+                    let message = Message::parse(part);
+                    self.track(&message);
+                    messages.push(Received { at: now, message });
                 }
             }
-            LinkEvent::Audio(bytes) => self.audio().feed(&bytes),
+            LinkEvent::Audio(bytes) => {
+                if !self.audio().feed(&bytes)
+                    && let Some(live) = self.live().as_ref()
+                {
+                    // No listener is not an error: the audio is just not wanted.
+                    let _ = live.send(bytes);
+                }
+            }
             LinkEvent::Disconnected => {
                 tracing::debug!("the device disconnected");
+                self.live().take();
                 self.disconnected.store(true, Ordering::SeqCst);
                 self.bump();
                 return false;
@@ -151,6 +219,7 @@ async fn pump(mailbox: Arc<Mailbox>, mut events: LinkEvents) {
             return;
         }
     }
+    mailbox.live().take();
     mailbox.disconnected.store(true, Ordering::SeqCst);
     mailbox.bump();
 }
@@ -190,6 +259,14 @@ impl<L: Link> Core<L> {
 
     pub(crate) fn is_connected(&self) -> bool {
         !self.mailbox.is_disconnected() && !self.closed.load(Ordering::SeqCst)
+    }
+
+    /// The message at `mark`, if it has arrived, and the mark after it.
+    pub(crate) fn message_after(&self, mark: Mark) -> Option<(Message, Mark)> {
+        let messages = self.mailbox.messages();
+        messages
+            .get(mark.0)
+            .map(|received| (received.message.clone(), Mark(mark.0 + 1)))
     }
 
     /// Sends a command without waiting for anything. Returns the mark before it.
@@ -247,7 +324,7 @@ impl<L: Link> Core<L> {
     }
 
     /// Like [`request`](Self::request), but no answer is an error.
-    async fn query<T>(
+    pub(crate) async fn query<T>(
         &self,
         command: &Command,
         select: impl FnMut(&Message) -> Option<T>,
@@ -504,6 +581,12 @@ impl<L: Link> Pocket<L> {
     /// Disconnects (for every handle of this session).
     pub async fn close(self) {
         self.core.close().await;
+    }
+
+    /// A position in the stream of received messages, to read [`events`](Self::events)
+    /// from.
+    pub fn mark(&self) -> Mark {
+        self.core.mark()
     }
 
     /// Battery percentage.

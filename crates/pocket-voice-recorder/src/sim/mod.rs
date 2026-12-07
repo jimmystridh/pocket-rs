@@ -17,6 +17,7 @@
 
 mod audio;
 mod gatt;
+mod recorder;
 mod wifi;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -32,7 +33,7 @@ pub use wifi::{SimDialer, SimHostWifi, SimStream};
 use crate::error::{Error, LinkError, Result};
 use crate::link::{Link, LinkEvent, LinkEvents, Transport};
 use crate::protocol::{BLE_BLOCK_SIZE, BYTES_PER_SECOND, COMMAND_PREFIX, WifiStatus};
-use crate::types::Advertisement;
+use crate::types::{Advertisement, Mode};
 
 /// The pause after each 4096-byte block over Bluetooth: about 64 KB/s, as the real
 /// device manages to a phone.
@@ -131,6 +132,9 @@ struct State {
     total_mb: u64,
     usb: bool,
     clock: Option<String>,
+    device_clock: recorder::Clock,
+    mode: Mode,
+    recorder: Option<recorder::Recorder>,
     advertising: bool,
     rssi: i16,
     neighbours: Vec<Advertisement>,
@@ -207,6 +211,9 @@ impl SimulatedPocket {
                 total_mb: 61_032,
                 usb: false,
                 clock: None,
+                device_clock: recorder::Clock::default(),
+                mode: Mode::Conversation,
+                recorder: None,
                 advertising: true,
                 rssi: -60,
                 neighbours: Vec::new(),
@@ -428,6 +435,7 @@ impl SimulatedPocket {
                     conn.authenticated = true;
                 }
                 state.reply("MCU&SK&OK");
+                state.announce_recording();
             }
             Some(_) => {
                 state.reply("MCU&SK&ERR");
@@ -448,10 +456,27 @@ impl SimulatedPocket {
                     state.free_mb, state.total_mb
                 ));
             }
-            ("STE", _) => state.reply("MCU&STE&0"),
+            ("STE", _) => {
+                let code = match state.device_state() {
+                    crate::types::DeviceState::Recording => 1,
+                    crate::types::DeviceState::Paused => 2,
+                    _ => 0,
+                };
+                state.reply(&format!("MCU&STE&{code}"));
+            }
             ("MAC", _) => state.reply("MCU&MAC&A1B2C3D4E5F6"),
-            ("REC", _) => state.reply("MCU&REC&CON"),
+            ("REC", _) => state.reply(&format!("MCU&REC&{}", state.mode.code())),
+            ("STA", _) => self.start_recording(state),
+            ("PAU", _) => Self::pause_recording(state),
+            ("RESU", _) => Self::resume_recording(state),
+            ("STO", _) => Self::stop_recording(state),
+            ("VER" | "FEAT", _) => state.reply("MCU&UNKNOWN"),
             ("T", when) => {
+                if let Ok(civil) = jiff::civil::DateTime::strptime("%Y%m%d%H%M%S", when)
+                    && let Ok(at) = civil.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                {
+                    state.device_clock = recorder::Clock::new(at.timestamp());
+                }
                 state.clock = Some(when.to_owned());
                 state.reply("MCU&T&OK");
             }

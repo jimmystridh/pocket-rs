@@ -54,6 +54,7 @@ mod listing;
 pub mod lock;
 pub mod pair;
 pub mod protocol;
+pub mod recording;
 pub mod repair;
 mod session;
 #[cfg(any(test, feature = "simulator"))]
@@ -68,11 +69,12 @@ pub use ble_download::{BleTransfer, BlockDeduper, TransferProgress};
 pub use error::{Error, LinkError, Result};
 pub use link::{Link, LinkEvent, LinkEvents, Transport};
 pub use listing::Listing;
+pub use recording::{DeviceEvent, Events, LiveAudio, LivePacket, StartedRecording, StopOutcome};
 pub use session::{
     Connection, DeleteOutcome, DeviceStatus, LoginOutcome, Mark, Pocket, Received, Timing,
 };
 pub use types::{
-    Advertisement, DeviceState, Firmware, FirmwareSupport, Recording, RecordingDate, RecordingId,
-    RecordingName, SessionKey, Storage, group_thousands, is_likely_pocket, is_safe_id,
+    Advertisement, DeviceState, Firmware, FirmwareSupport, Mode, Recording, RecordingDate,
+    RecordingId, RecordingName, SessionKey, Storage, group_thousands, is_likely_pocket, is_safe_id,
     same_address, sort_chronologically,
 };

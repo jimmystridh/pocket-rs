@@ -241,6 +241,9 @@ impl<'p, L: Link, H: HostWifi, D: Dialer> WifiSession<'p, L, H, D> {
     /// Whether it fails, succeeds or its future is dropped part way,
     /// [`close`](Self::close) afterwards undoes whatever part of it ran.
     pub async fn begin(&mut self) -> Result<()> {
+        self.pocket
+            .ensure_not_recording("transfer over WiFi")
+            .await?;
         self.host.setup().await?;
         self.pocket.start_audio_sink().await?;
         self.audio = true;

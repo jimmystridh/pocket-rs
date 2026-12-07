@@ -178,6 +178,8 @@ pub struct BleLink {
     peripheral: Peripheral,
     command: Characteristic,
     audio: Characteristic,
+    /// Whether audio is subscribed: BlueZ refuses to start notifying twice.
+    audio_subscribed: tokio::sync::Mutex<bool>,
     forwarder: JoinHandle<()>,
 }
 
@@ -249,6 +251,7 @@ impl BleLink {
                 peripheral,
                 command,
                 audio,
+                audio_subscribed: tokio::sync::Mutex::new(false),
                 forwarder,
             },
             receiver,
@@ -270,12 +273,18 @@ impl Link for BleLink {
     }
 
     async fn set_audio_subscription(&self, subscribed: bool) -> Result<(), LinkError> {
+        let mut current = self.audio_subscribed.lock().await;
+        if *current == subscribed {
+            return Ok(());
+        }
         if subscribed {
             self.peripheral.subscribe(&self.audio).await
         } else {
             self.peripheral.unsubscribe(&self.audio).await
         }
-        .map_err(link_error("changing the audio subscription"))
+        .map_err(link_error("changing the audio subscription"))?;
+        *current = subscribed;
+        Ok(())
     }
 
     async fn disconnect(&self) -> Result<(), LinkError> {

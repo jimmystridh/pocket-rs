@@ -388,13 +388,23 @@ impl Storage {
 /// What the device is doing, from `MCU&STE&<n>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DeviceState {
     /// `0`.
     Idle,
     /// `1`.
     Recording,
+    /// `2`: a recording is paused.
+    Paused,
     /// Any other code.
     Unknown(i64),
+}
+
+impl DeviceState {
+    /// True while a recording is under way, paused or not.
+    pub fn is_recording(self) -> bool {
+        matches!(self, Self::Recording | Self::Paused)
+    }
 }
 
 impl From<i64> for DeviceState {
@@ -402,6 +412,7 @@ impl From<i64> for DeviceState {
         match code {
             0 => Self::Idle,
             1 => Self::Recording,
+            2 => Self::Paused,
             other => Self::Unknown(other),
         }
     }
@@ -412,7 +423,53 @@ impl fmt::Display for DeviceState {
         match self {
             Self::Idle => f.write_str("Idle"),
             Self::Recording => f.write_str("Recording"),
+            Self::Paused => f.write_str("Paused"),
             Self::Unknown(code) => write!(f, "Unknown ({code})"),
+        }
+    }
+}
+
+/// The side switch's position, from `MCU&REC&<position>`. It decides how a recording
+/// is named.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Mode {
+    /// `CON`, conversation: recordings are named `YYYYMMDDHHmmss`.
+    Conversation,
+    /// `CALL`, phone call: recordings are named `PH` + `YYMMDDHHmmss`.
+    Call,
+    /// Any other position, as sent.
+    Other(String),
+}
+
+impl Mode {
+    /// The position as the device names it.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Conversation => "CON",
+            Self::Call => "CALL",
+            Self::Other(code) => code,
+        }
+    }
+}
+
+impl From<&str> for Mode {
+    fn from(code: &str) -> Self {
+        match code {
+            "CON" => Self::Conversation,
+            "CALL" => Self::Call,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conversation => f.write_str("conversation"),
+            Self::Call => f.write_str("call"),
+            Self::Other(code) => write!(f, "unknown ({code})"),
         }
     }
 }

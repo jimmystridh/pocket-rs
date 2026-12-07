@@ -62,9 +62,8 @@ pub async fn status<P: Platform>(ctx: &mut Ctx<'_, P>, args: &StatusArgs) -> Res
             "free_mb": s.free_mb, "total_mb": s.total_mb, "used_mb": s.used_mb(),
         })),
         "state": status.state.map(|s| match s {
-            DeviceState::Idle => "idle".to_owned(),
-            DeviceState::Recording => "recording".to_owned(),
             DeviceState::Unknown(code) => code.to_string(),
+            known => known.to_string().to_lowercase(),
         }),
         "clock_set": synced,
     }));

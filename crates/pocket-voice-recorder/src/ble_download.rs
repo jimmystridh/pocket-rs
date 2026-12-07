@@ -28,12 +28,14 @@ pub(crate) enum AudioSink {
 }
 
 impl AudioSink {
-    pub(crate) fn feed(&mut self, packet: &[u8]) {
+    /// Takes `packet` for a download; false if none is running, so it is live audio.
+    pub(crate) fn feed(&mut self, packet: &[u8]) -> bool {
         match self {
-            Self::Off => {}
+            Self::Off => return false,
             Self::Discard { bytes } => *bytes += packet.len() as u64,
             Self::Collect(collector) => collector.feed(packet),
         }
+        true
     }
 
     fn received(&self) -> u64 {
@@ -148,6 +150,7 @@ impl<L: Link> Pocket<L> {
         recording: &Recording,
         mut progress: impl FnMut(TransferProgress) + Send,
     ) -> Result<BleTransfer> {
+        self.ensure_not_recording("download").await?;
         let core = &self.core;
         let timing = core.timing.clone();
         *core.mailbox.audio() = AudioSink::Collect(Collector::default());
@@ -260,6 +263,7 @@ impl<L: Link> Pocket<L> {
 
     pub(crate) async fn stop_audio(&self) {
         if self.core.is_connected()
+            && !self.core.mailbox.keeps_audio()
             && let Err(error) = self.core.link().set_audio_subscription(false).await
         {
             tracing::debug!(%error, "unsubscribing from audio failed");

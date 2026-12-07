@@ -67,6 +67,14 @@ pub enum Error {
     /// This machine's WiFi could not be switched.
     #[error(transparent)]
     HostWifi(#[from] crate::wifi::HostWifiError),
+    /// The device is not in a state to do this, e.g. a download while it records.
+    #[error("cannot {action} while the Pocket is {}", state.to_string().to_lowercase())]
+    WrongState {
+        /// What was asked.
+        action: String,
+        /// What the device is doing.
+        state: crate::types::DeviceState,
+    },
     /// Another process holds the device lock.
     #[error("the device is in use by another pocket process ({holder}); wait for it to finish")]
     Locked {

@@ -1,4 +1,5 @@
 use super::{REPLY_PREFIX, WifiStatus};
+use crate::types::Mode;
 
 /// One `MCU&F&<date>&<name>&<duration>` line of a listing, as received.
 ///
@@ -46,8 +47,9 @@ pub enum Message {
     Mac(String),
     /// `USB&<0|1>`.
     Usb(bool),
-    /// `REC&<position>`: the side switch's position (`CON` or `CALL`).
-    SwitchPosition(String),
+    /// `REC&<position>`: the side switch's position, in answer to `REC&SECEN` or `STA`,
+    /// or on its own when the switch is moved.
+    SwitchPosition(Mode),
     /// `DIRS&<date>`: one date with recordings.
     Date(String),
     /// `DIRS_SUM&<n>`: the end of a date listing.
@@ -86,6 +88,20 @@ pub enum Message {
     RecordingStarted(String),
     /// `STO`: the recording stopped.
     RecordingStopped,
+    /// `PAU`: the recording was paused, from the app or on the device.
+    RecordingPaused,
+    /// `RESU`: the recording was resumed.
+    RecordingResumed,
+    /// `RT&<name>&<seconds>`: sent after the session key when a recording is under way,
+    /// with its name and how long it has run.
+    RecordingInProgress {
+        /// The name it will be listed under.
+        name: String,
+        /// Seconds it has run so far.
+        elapsed_s: u32,
+    },
+    /// `UNKNOWN`: the device does not know the command (`VER`, `FEAT` on firmware 1.8).
+    UnknownCommand,
     /// `SHUT`.
     Shutdown,
     /// Anything else, verbatim (including the `MCU&` prefix).
@@ -125,7 +141,7 @@ impl Message {
             ("MAC", Some(v)) => Self::Mac(v.to_owned()),
             ("USB", Some("1")) => Self::Usb(true),
             ("USB", Some("0")) => Self::Usb(false),
-            ("REC", Some(v)) => Self::SwitchPosition(v.to_owned()),
+            ("REC", Some(v)) => Self::SwitchPosition(Mode::from(v)),
             ("DIRS", Some(v)) => Self::Date(v.to_owned()),
             ("DIRS_SUM", Some(v)) => Self::DatesEnd(parse_digits(v)?),
             ("F", Some(v)) => parse_file(v),
@@ -148,6 +164,16 @@ impl Message {
             ("WPING", None) => Self::WifiPing,
             ("STA", Some(v)) => Self::RecordingStarted(v.to_owned()),
             ("STO", None) => Self::RecordingStopped,
+            ("PAU", None) => Self::RecordingPaused,
+            ("RESU", None) => Self::RecordingResumed,
+            ("RT", Some(v)) => {
+                let (name, elapsed) = v.rsplit_once('&')?;
+                Self::RecordingInProgress {
+                    name: name.to_owned(),
+                    elapsed_s: parse_digits(elapsed)?,
+                }
+            }
+            ("UNKNOWN", None) => Self::UnknownCommand,
             ("SHUT", None) => Self::Shutdown,
             _ => return None,
         };
@@ -238,10 +264,42 @@ mod tests {
         assert_eq!(Message::parse("MCU&USB&0"), Message::Usb(false));
         assert_eq!(
             Message::parse("MCU&REC&CON"),
-            Message::SwitchPosition("CON".into())
+            Message::SwitchPosition(Mode::Conversation)
         );
         assert_eq!(Message::parse("MCU&SK&OK"), Message::KeyAccepted);
         assert_eq!(Message::parse("MCU&SK&ERR"), Message::KeyRejected);
+    }
+
+    /// As captured from a 1.8 device (2026-12-07).
+    #[test]
+    fn recording_events() {
+        assert_eq!(
+            Message::parse("MCU&REC&CALL"),
+            Message::SwitchPosition(Mode::Call)
+        );
+        assert_eq!(
+            Message::parse("MCU&STA&PH261207223227"),
+            Message::RecordingStarted("PH261207223227".into())
+        );
+        assert_eq!(Message::parse("MCU&PAU"), Message::RecordingPaused);
+        assert_eq!(Message::parse("MCU&RESU"), Message::RecordingResumed);
+        assert_eq!(Message::parse("MCU&STO"), Message::RecordingStopped);
+        assert_eq!(Message::parse("MCU&STE&2"), Message::State(2));
+        assert_eq!(
+            Message::parse("MCU&RT&PH261207223429&00028"),
+            Message::RecordingInProgress {
+                name: "PH261207223429".into(),
+                elapsed_s: 28,
+            }
+        );
+        assert_eq!(Message::parse("MCU&UNKNOWN"), Message::UnknownCommand);
+        assert_eq!(
+            Message::parse("MCU&REC&SIDE"),
+            Message::SwitchPosition(Mode::Other("SIDE".into()))
+        );
+        for text in ["MCU&RT&PH261207223429", "MCU&RT&PH261207223429&x"] {
+            assert_eq!(Message::parse(text), Message::Other(text.into()), "{text}");
+        }
     }
 
     #[test]
