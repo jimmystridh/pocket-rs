@@ -1,0 +1,24 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-repair 1  "pocket-repair " 
+.SH NAME
+pocket\-repair \- Remove firmware 1.8.9\*(Aqs duplicated fragments from recordings saved by other tools
+.SH SYNOPSIS
+\fBpocket\-repair\fR [\fB\-\-dry\-run\fR] [\fB\-\-no\-backup\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPATHS\fR> 
+.SH DESCRIPTION
+Remove firmware 1.8.9\*(Aqs duplicated fragments from recordings saved by other tools.
+.PP
+Those files have a repeated 192\-byte fragment about every 4 KB, heard as a tick about once a second. Takes files or folders (every .mp3 below them). Files without the problem are left untouched.
+.SH OPTIONS
+.TP
+\fB\-\-dry\-run\fR
+Report what would change; write nothing
+.TP
+\fB\-\-no\-backup\fR
+Do not keep the original as <name>.mp3.orig
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.TP
+<\fIPATHS\fR>
+Files or folders

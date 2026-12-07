@@ -1,7 +1,7 @@
 [package]
 name = "pocket-voice-recorder-cli"
 description = "`pocket`: a command line for the Pocket AI voice recorder. Pair, list, download over BLE or WiFi, delete safely, watch for new recordings."
-readme = "README.md"
+readme = "../../README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

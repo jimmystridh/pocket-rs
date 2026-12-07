@@ -1,0 +1,23 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-pair 1  "pocket-pair " 
+.SH NAME
+pocket\-pair \- Pair a freshly reset Pocket with a new session key, without the vendor app
+.SH SYNOPSIS
+\fBpocket\-pair\fR [\fB\-\-new\-key\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Pair a freshly reset Pocket with a new session key, without the vendor app.
+.PP
+After a hardware reset the device takes the first session key it is sent and refuses every other one from then on. To reset: triple\-click the side button (the LED blinks red), then press and hold it until the red blinking stops; the LED then pulses blue.
+.PP
+The key is saved to the config before it is sent, and the previous config is backed up next to it. The vendor app pairs the same way, so a device paired here is not reachable from the app (or other tools) until it is reset and paired there.
+.SH OPTIONS
+.TP
+\fB\-\-new\-key\fR \fI<KEY>\fR
+Pair with this key instead of a new random one (16 letters and digits)
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Replace a configured device without asking
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)

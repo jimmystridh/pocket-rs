@@ -1,0 +1,97 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket 1  "pocket 0.1.0" 
+.SH NAME
+pocket \- Talk to a Pocket AI voice recorder without the vendor app or cloud: pair it, read its status, list, download and delete recordings over Bluetooth LE or its WiFi
+.SH SYNOPSIS
+\fBpocket\fR [\fB\-\-config\fR] [\fB\-\-address\fR] [\fB\-\-key\fR] [\fB\-\-json\fR] [\fB\-v\fR|\fB\-\-verbose\fR]... [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Talk to a Pocket AI voice recorder without the vendor app or cloud: pair it, read its status, list, download and delete recordings over Bluetooth LE or its WiFi
+.SH OPTIONS
+.TP
+\fB\-\-config\fR \fI<PATH>\fR
+The config file [env: POCKET_CONFIG] [default: $XDG_CONFIG_HOME/pocket\-voice\-recorder/config.toml]
+.TP
+\fB\-\-address\fR \fI<ADDRESS>\fR
+The device\*(Aqs Bluetooth address, a UUID on macOS [env: POCKET_ADDRESS]
+.TP
+\fB\-\-key\fR \fI<KEY>\fR
+The session key [env: POCKET_SESSION_KEY]. Prefer the config file or the environment: a key on the command line shows in the process list
+.TP
+\fB\-\-json\fR
+Print results as JSON on stdout
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Log more (\-v: what happens, \-vv: the protocol)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+pocket\-setup(1)
+Set up this machine: find the device, its session key, where recordings go
+.TP
+pocket\-config(1)
+Show or edit the configuration
+.TP
+pocket\-scan(1)
+Look for Bluetooth devices nearby
+.TP
+pocket\-pair(1)
+Pair a freshly reset Pocket with a new session key, without the vendor app
+.TP
+pocket\-status(1)
+Show battery, firmware, storage and state
+.TP
+pocket\-time(1)
+The device clock
+.TP
+pocket\-usb(1)
+Show or switch USB mass storage mode
+.TP
+pocket\-list(1)
+List the recordings on the device, and which have a local copy
+.TP
+pocket\-download(1)
+Download one recording over Bluetooth
+.TP
+pocket\-download\-all(1)
+Download every recording not downloaded yet, over Bluetooth
+.TP
+pocket\-delete(1)
+Delete recordings from the device. This cannot be undone
+.TP
+pocket\-watch(1)
+Wait for the device and download new recordings whenever it is around
+.TP
+pocket\-wifi\-transfer(1)
+Download over the device\*(Aqs WiFi (firmware 1.7 and 1.8), about 1 MB/s
+.TP
+pocket\-wifi\-discover(1)
+Sweep the device\*(Aqs access point for listening sockets (a diagnostic)
+.TP
+pocket\-repair(1)
+Remove firmware 1.8.9\*(Aqs duplicated fragments from recordings saved by other tools
+.TP
+pocket\-doctor(1)
+Check the setup and say what to fix
+.TP
+pocket\-explore(1)
+List the device\*(Aqs GATT services and characteristics
+.TP
+pocket\-sniff(1)
+Print every notification the device sends for a while
+.TP
+pocket\-probe(1)
+Write to a characteristic and print what comes back
+.TP
+pocket\-completions(1)
+Print a shell completion script
+.TP
+pocket\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.1.0

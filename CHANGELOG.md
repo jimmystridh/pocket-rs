@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to both crates. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crates follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-07
+
+First release: a port of the device-facing parts of
+[pocket-libre](https://github.com/shahcolate/pocket-libre) at
+`2d2094e6f50d11d3be8ec59ca802e38f4fefe9aa`.
+
+### Library (`pocket-voice-recorder`)
+
+- The `APP&`/`MCU&` protocol as types, and a typed session: `Connection`, then `Pocket`
+  once the session key is accepted.
+- Status, clock, USB mode, listing, Bluetooth download with firmware 1.8.9's duplicate
+  fragments removed, and confirmed deletion.
+- Downloads retried on fresh connections; a refused key ends them at once.
+- `Store`: the recordings folder with a sidecar per file (size, duration, SHA-256,
+  transport), written atomically and synced.
+- `sync` (download what is missing), `cleanup` (delete only what has a complete copy),
+  `watch` (sync whenever the device is around) and `pair` (pair a reset device).
+- WiFi transfer: the access point handshake, the TCP stream, and joining the device's
+  network through NetworkManager, netsh, macOS `networksetup` or by hand, with the
+  machine's network restored afterwards.
+- `repair` for files saved by tools that kept firmware 1.8.9's duplicate fragments.
+- GATT diagnostics: `explore`, `sniff`, `probe`.
+- An advisory device lock, so two processes never share the one connection.
+- Feature `ble` (btleplug) and feature `simulator`, an in-memory Pocket with scripted
+  firmware quirks for tests.
+
+### Command line (`pocket-voice-recorder-cli`)
+
+- `pocket`: setup, config, scan, pair, status, time, usb, list, download, download-all
+  (alias sync), delete, watch, wifi-transfer, wifi-discover, repair, doctor, explore,
+  sniff, probe, completions.
+- `--json` on every command, `--exec` after each saved recording, and exit codes 0, 1,
+  2 and 130.
+- Config at `$XDG_CONFIG_HOME/pocket-voice-recorder/config.toml`, with flag, environment
+  and file precedence.
+
+Differences from upstream are listed in [PORTING.md](PORTING.md#divergences).
+
+[Unreleased]: https://github.com/jimmystridh/pocket-rs/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/jimmystridh/pocket-rs/releases/tag/v0.1.0

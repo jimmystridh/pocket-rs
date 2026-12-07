@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-probe 1  "pocket-probe " 
+.SH NAME
+pocket\-probe \- Write to a characteristic and print what comes back
+.SH SYNOPSIS
+\fBpocket\-probe\fR [\fB\-\-char\fR] [\fB\-\-data\fR] [\fB\-\-wait\fR] [\fB\-\-sweep\fR] [\fB\-\-no\-auth\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Write to a characteristic and print what comes back
+.SH OPTIONS
+.TP
+\fB\-\-char\fR \fI<UUID>\fR
+The characteristic to write: a UUID, or its short form as explore shows it [default: the command characteristic, 001120A3; with \-\-sweep: every writable one]
+.TP
+\fB\-\-data\fR \fI<DATA>\fR
+What to write: text, or hex with a 0x prefix [default: APP&BAT; with \-\-sweep: upstream\*(Aqs list of probe bytes]
+.TP
+\fB\-\-wait\fR \fI<WAIT>\fR [default: 3]
+Seconds to wait for notifications after each write
+.TP
+\fB\-\-sweep\fR
+Try every payload on every writable characteristic (or \-\-char), over a fresh connection per characteristic, as upstream\*(Aqs prober does
+.TP
+\fB\-\-no\-auth\fR
+Do not send the session key first. Without it the device answers nothing on the command characteristic
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

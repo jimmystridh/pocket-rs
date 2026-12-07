@@ -1,0 +1,33 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-delete 1  "pocket-delete " 
+.SH NAME
+pocket\-delete \- Delete recordings from the device. This cannot be undone
+.SH SYNOPSIS
+\fBpocket\-delete\fR [\fB\-\-date\fR] [\fB\-\-timestamp\fR] [\fB\-\-downloaded\fR] [\fB\-\-since\fR] [\fB\-\-output\-dir\fR] [\fB\-y\fR|\fB\-\-yes\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Delete recordings from the device. This cannot be undone.
+.PP
+One recording with \-\-date and \-\-timestamp, or with \-\-downloaded every recording with a verified local copy; recordings without one are kept.
+.SH OPTIONS
+.TP
+\fB\-\-date\fR \fI<DATE>\fR
+The recording\*(Aqs date folder, with \-\-timestamp
+.TP
+\fB\-\-timestamp\fR \fI<TIMESTAMP>\fR
+The recording\*(Aqs name, with \-\-date
+.TP
+\fB\-\-downloaded\fR
+Every recording with a verified copy in the output folder
+.TP
+\fB\-\-since\fR \fI<SINCE>\fR
+With \-\-downloaded: only recordings from this date folder on
+.TP
+\fB\-\-output\-dir\fR \fI<DIR>\fR
+With \-\-downloaded: where the copies are [default: the configured folder]
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+Do not ask for confirmation
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)

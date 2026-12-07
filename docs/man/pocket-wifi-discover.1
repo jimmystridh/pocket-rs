@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-wifi-discover 1  "pocket-wifi-discover " 
+.SH NAME
+pocket\-wifi\-discover \- Sweep the device\*(Aqs access point for listening sockets (a diagnostic)
+.SH SYNOPSIS
+\fBpocket\-wifi\-discover\fR [\fB\-\-host\fR] [\fB\-\-start\-port\fR] [\fB\-\-end\-port\fR] [\fB\-\-force\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Sweep the device\*(Aqs access point for listening sockets (a diagnostic).
+.PP
+For firmware other than 1.7 and 1.8; on those the transfer socket is TCP 8475. Join the device\*(Aqs WiFi first: this does not raise the access point.
+.SH OPTIONS
+.TP
+\fB\-\-host\fR \fI<HOST>\fR [default: 192.168.200.1]
+The host to sweep
+.TP
+\fB\-\-start\-port\fR \fI<START_PORT>\fR [default: 1]
+The first port
+.TP
+\fB\-\-end\-port\fR \fI<END_PORT>\fR [default: 65535]
+The last port
+.TP
+\fB\-\-force\fR
+Sweep even when this machine is not on the host\*(Aqs subnet
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)

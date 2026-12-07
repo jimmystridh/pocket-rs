@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-sniff 1  "pocket-sniff " 
+.SH NAME
+pocket\-sniff \- Print every notification the device sends for a while
+.SH SYNOPSIS
+\fBpocket\-sniff\fR [\fB\-\-duration\fR] [\fB\-\-uart\fR] [\fB\-\-dump\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Print every notification the device sends for a while
+.SH OPTIONS
+.TP
+\fB\-\-duration\fR \fI<DURATION>\fR [default: 30]
+How long to listen, in seconds
+.TP
+\fB\-\-uart\fR
+Also subscribe to the UART RX characteristic (FFD2), which drops the connection on firmware 1.8
+.TP
+\fB\-\-dump\fR \fI<PATH>\fR
+Save the busiest stream here (MP3 audio is trimmed to its first frame)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

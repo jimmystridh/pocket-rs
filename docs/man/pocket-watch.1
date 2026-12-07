@@ -1,0 +1,27 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-watch 1  "pocket-watch " 
+.SH NAME
+pocket\-watch \- Wait for the device and download new recordings whenever it is around
+.SH SYNOPSIS
+\fBpocket\-watch\fR [\fB\-\-interval\fR] [\fB\-\-since\fR] [\fB\-\-output\-dir\fR] [\fB\-\-exec\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Wait for the device and download new recordings whenever it is around.
+.PP
+Runs until interrupted. Checks for the device every \-\-interval seconds, and backs off to five minutes while it is away.
+.SH OPTIONS
+.TP
+\fB\-\-interval\fR \fI<INTERVAL>\fR [default: 60]
+Seconds between checks while the device is around
+.TP
+\fB\-\-since\fR \fI<SINCE>\fR
+Only recordings from this date folder on (YYYY\-MM\-DD, the device\*(Aqs UTC date)
+.TP
+\fB\-\-output\-dir\fR \fI<DIR>\fR
+Where downloads go [default: the configured folder]
+.TP
+\fB\-\-exec\fR \fI<COMMAND>\fR
+Run this shell command after each saved recording, with POCKET_FILE, POCKET_DATE, POCKET_TIMESTAMP, POCKET_DURATION_S, POCKET_SHA256, POCKET_VERIFIED and POCKET_TRANSPORT set. A failure is reported but does not stop the run
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)

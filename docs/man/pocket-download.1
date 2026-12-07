@@ -1,0 +1,28 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-download 1  "pocket-download " 
+.SH NAME
+pocket\-download \- Download one recording over Bluetooth
+.SH SYNOPSIS
+\fBpocket\-download\fR [\fB\-o\fR|\fB\-\-output\fR] [\fB\-\-output\-dir\fR] [\fB\-\-exec\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-date\fR> <\fB\-\-timestamp\fR> 
+.SH DESCRIPTION
+Download one recording over Bluetooth
+.SH OPTIONS
+.TP
+\fB\-\-date\fR \fI<DATE>\fR
+The recording\*(Aqs date folder (YYYY\-MM\-DD)
+.TP
+\fB\-\-timestamp\fR \fI<TIMESTAMP>\fR
+The recording\*(Aqs name, as `list` shows it
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fI<OUTPUT>\fR
+Save here instead of <output dir>/<date>/<timestamp>.mp3. The sidecar goes next to it; `delete \-\-downloaded` only looks in the output folder
+.TP
+\fB\-\-output\-dir\fR \fI<DIR>\fR
+Where downloads go [default: the configured folder]
+.TP
+\fB\-\-exec\fR \fI<COMMAND>\fR
+Run this shell command after each saved recording, with POCKET_FILE, POCKET_DATE, POCKET_TIMESTAMP, POCKET_DURATION_S, POCKET_SHA256, POCKET_VERIFIED and POCKET_TRANSPORT set. A failure is reported but does not stop the run
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

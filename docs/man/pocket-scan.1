@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-scan 1  "pocket-scan " 
+.SH NAME
+pocket\-scan \- Look for Bluetooth devices nearby
+.SH SYNOPSIS
+\fBpocket\-scan\fR [\fB\-\-timeout\fR] [\fB\-\-all\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Look for Bluetooth devices nearby
+.SH OPTIONS
+.TP
+\fB\-\-timeout\fR \fI<TIMEOUT>\fR [default: 10]
+How long to listen, in seconds
+.TP
+\fB\-\-all\fR
+List every device, not only ones that look like a Pocket
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

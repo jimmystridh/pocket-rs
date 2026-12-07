@@ -1,0 +1,111 @@
+# Architecture
+
+How the two crates fit together, for anyone changing them. What the device does on the
+wire is in [protocol.md](protocol.md); why things are the way they are is in
+[decisions.md](decisions.md).
+
+```text
+pocket (CLI)          commands/*  ── Ctx (config, lock, connect) ── Ui, Prompter, Platform
+                          │
+pocket-voice-recorder     ▼
+  workflows        download::fetch  sync  cleanup  watch  pair  wifi::WifiSession  repair
+                          │            │       │                     │
+  state                   │          store::Store (folder + sidecars)  wifi::host::HostWifi
+                          ▼                                          wifi::receive (TCP)
+  session          Connection ──(session key)──▶ Pocket  ── BleTransfer, Listing
+                          │
+  protocol         Command (APP&…)   Message (MCU&…)   uuids, audio and WiFi constants
+                          │
+  seam             Transport ─▶ Link        GattTransport ─▶ GattLink   (gatt diagnostics)
+                    ├─ ble::BleTransport (btleplug)
+                    └─ sim::SimulatedPocket (feature "simulator")
+```
+
+## The library, bottom up
+
+**`protocol`** is the wire format as types and nothing else: `Command` renders the
+`APP&…` text the app writes, `Message` parses the `MCU&…` replies, and `uuids` holds the
+GATT layout. Parsing never panics on any input (property-tested); anything unknown
+becomes `Message::Other`.
+
+**`link`** is the seam to the radio. A `Transport` scans and opens `Link`s; a link writes
+commands, switches the audio subscription, and delivers everything the device sends as
+`LinkEvent`s on one channel, in order. Two implementations: `ble::BleTransport` on
+btleplug, and `sim::SimulatedPocket`, a device in memory. All protocol logic is written
+against the traits, so it is all tested against the simulator. `gatt` has a second,
+lower seam (`GattTransport`, `GattLink`) for the diagnostics that need raw
+characteristics: `explore`, `sniff`, `probe`.
+
+**`session`** is one connection, as a typestate. `Connection::open` gives a connection
+that can only send the session key; `login` returns a `Pocket` once the device answers
+`MCU&SK&OK`. Commands that need the key exist only on `Pocket`, so code can't forget to
+authenticate. The session keeps every reply with its arrival time, and each command
+waits for its reply from a `Mark` taken before it was sent, so a reply that arrives
+early is never missed and a late one from an earlier command is never mistaken for it.
+`Listing` assembles the paged `MCU&F`/`MCU&LIST` replies and knows when a listing is
+complete. `BleTransfer` receives a recording's audio notifications, removes firmware
+1.8.9's duplicated block tails (`BlockDeduper`) and reports progress.
+
+**Workflows** hold upstream's safety rules, each over fresh connections:
+
+- `download::fetch` downloads one recording with retries, a new connection per attempt,
+  and says whether exactly the announced size arrived ("verified"). A refused key ends it
+  at once.
+- `store::Store` is the recordings folder. `save_recording` writes `<date>/<name>.mp3`
+  through a synced `.part` file and an atomic rename, with a sidecar
+  `<name>.mp3.json` (`Sidecar`: size, duration, SHA-256, time, transport).
+  `has_complete_copy` is the rule deletion trusts: verified, size and hash still match, and the duration
+  matches what the device lists now.
+- `sync` downloads whatever the store doesn't have; `cleanup` finds what has a complete
+  copy, deletes it and lists again to confirm; `watch` loops `sync` whenever the device
+  advertises; `pair` pairs a reset device with a new key.
+- `wifi::WifiSession` raises the access point over Bluetooth, moves the host onto it
+  through a `HostWifi` backend (NetworkManager, netsh, networksetup, manual), and pulls
+  files over TCP (`wifi::receive`). `new`, `begin` and `close` are separate so the caller
+  can stop a start part way (Ctrl-C) and still undo exactly what ran; `close` always
+  restores the host's network.
+- `repair` fixes files saved by tools that kept firmware 1.8.9's duplicates.
+- `lock::DeviceLock` is an advisory file lock, so two processes never fight over the one
+  connection the device allows.
+
+Workflows report through event callbacks (`FetchEvent`, `SyncEvent`, …) and log through
+`tracing`; nothing in the library prints. Errors are one `Error` enum with variants a
+caller can act on (`KeyRejected`, `DeviceNotFound`, `Locked`, `NoReply`, …).
+
+## The command line
+
+`main.rs` is thin: it sets up tracing, the terminal `Ui` and prompts, a tokio runtime and
+`RealPlatform`, and calls `pocket_voice_recorder_cli::run`. Everything else is in the
+library part of the crate, so tests call `run` in-process.
+
+- `cli.rs` is the clap definition; `cargo xtask docs` renders it to `docs/cli.md` and the
+  man pages.
+- `config.rs` resolves settings (flag, then environment, then file, then default) and
+  edits the file with `toml_edit` so comments survive. It writes atomically with mode
+  600.
+- `platform.rs` is the CLI's seam: `Platform` hands out the transport, the host WiFi
+  backend, the TCP dialer, the `System` (running programs, routing) and the Ctrl-C
+  future. `RealPlatform` is the machine; tests use the simulator.
+- `ui.rs` writes results to stdout (or JSON with `--json`) and everything else to stderr,
+  with progress bars only on a terminal. `prompt.rs` asks questions through a
+  `Prompter`; tests script the answers.
+- `commands/` has one module per group of commands. Each takes a `Ctx` (settings, the
+  store, the lock, connecting) and returns an `Exit`.
+- `hook.rs` runs `--exec` after each saved recording, one at a time in a background
+  task.
+
+Every command that runs for a while selects on `Platform::interrupted()`, cleans up
+(restoring WiFi, removing `.part` files, releasing the lock) and exits 130.
+
+## Tests
+
+- Library: unit and property tests beside the code, and workflow tests against the
+  simulator, whose `Faults` reproduce known firmware behaviour (dropped links, stalls,
+  truncated listings, duplicated block tails, ignored WiFi commands, missing end
+  markers).
+- CLI: in-process runs of `pocket` with a temporary home, a simulated device and
+  scripted prompts, checking output, exit code, the device and the files.
+- Everything runs on tokio's paused clock, so the many protocol timeouts cost nothing.
+- Hardware tests are ignored unless `POCKET_HW=1`.
+
+[PORTING.md](../PORTING.md) maps each upstream test to the tests that cover it.

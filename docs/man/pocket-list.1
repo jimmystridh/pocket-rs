@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-list 1  "pocket-list " 
+.SH NAME
+pocket\-list \- List the recordings on the device, and which have a local copy
+.SH SYNOPSIS
+\fBpocket\-list\fR [\fB\-\-date\fR] [\fB\-\-output\-dir\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+List the recordings on the device, and which have a local copy
+.SH OPTIONS
+.TP
+\fB\-\-date\fR \fI<DATE>\fR
+Only this date (YYYY\-MM\-DD)
+.TP
+\fB\-\-output\-dir\fR \fI<DIR>\fR
+Where downloads are, to show which have a copy [default: the configured folder]
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
