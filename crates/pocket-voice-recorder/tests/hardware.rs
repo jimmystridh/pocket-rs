@@ -44,8 +44,9 @@ async fn the_device_advertises() {
         .await
         .unwrap();
     let found = found.expect("the configured device is advertising");
-    println!("{found:?}");
-    assert!(found.is_likely_pocket(), "{found:?}");
+    // The address is a secret of this machine's setup: print the rest only.
+    println!("found {:?}, signal {:?} dBm", found.name, found.rssi);
+    assert!(found.is_likely_pocket(), "named {:?}", found.name);
 }
 
 #[tokio::test]
