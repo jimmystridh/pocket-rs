@@ -190,7 +190,9 @@ impl<L: Link, H: HostWifi, D: Dialer> std::fmt::Debug for WifiSession<'_, L, H, 
 impl<'p, L: Link, H: HostWifi, D: Dialer> WifiSession<'p, L, H, D> {
     /// Raises the access point and moves this machine onto it with `host`.
     ///
-    /// On failure everything is put back before the error returns.
+    /// On failure everything is put back before the error returns. Dropping the future
+    /// part way cannot put anything back; to stop a start on Ctrl-C, use
+    /// [`new`](Self::new) and [`begin`](Self::begin) instead.
     pub async fn start(
         pocket: &'p Pocket<L>,
         host: H,
@@ -198,7 +200,27 @@ impl<'p, L: Link, H: HostWifi, D: Dialer> WifiSession<'p, L, H, D> {
         options: WifiOptions,
         on_event: impl FnMut(WifiEvent) + Send + 'p,
     ) -> Result<Self> {
-        let mut session = Self {
+        let mut session = Self::new(pocket, host, dialer, options, on_event);
+        match session.begin().await {
+            Ok(()) => Ok(session),
+            Err(error) => {
+                if let Err(restore) = session.close().await {
+                    tracing::warn!(%restore, "could not restore this machine's WiFi");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// A session that has not started: nothing has happened yet.
+    pub fn new(
+        pocket: &'p Pocket<L>,
+        host: H,
+        dialer: D,
+        options: WifiOptions,
+        on_event: impl FnMut(WifiEvent) + Send + 'p,
+    ) -> Self {
+        Self {
             pocket,
             host,
             dialer,
@@ -211,29 +233,14 @@ impl<'p, L: Link, H: HostWifi, D: Dialer> WifiSession<'p, L, H, D> {
             prepared: false,
             audio: false,
             heartbeat: None,
-        };
-        match session.begin().await {
-            Ok(()) => Ok(session),
-            Err(error) => {
-                if let Err(restore) = session.close().await {
-                    tracing::warn!(%restore, "could not restore this machine's WiFi");
-                }
-                Err(error)
-            }
         }
     }
 
-    /// The access point's SSID, once known.
-    pub fn ssid(&self) -> Option<&str> {
-        self.ssid.as_deref()
-    }
-
-    /// How many times the access point came up.
-    pub fn ap_starts(&self) -> u32 {
-        self.ap_starts
-    }
-
-    async fn begin(&mut self) -> Result<()> {
+    /// Raises the access point and moves this machine onto it.
+    ///
+    /// Whether it fails, succeeds or its future is dropped part way,
+    /// [`close`](Self::close) afterwards undoes whatever part of it ran.
+    pub async fn begin(&mut self) -> Result<()> {
         self.host.setup().await?;
         self.pocket.start_audio_sink().await?;
         self.audio = true;
@@ -246,6 +253,16 @@ impl<'p, L: Link, H: HostWifi, D: Dialer> WifiSession<'p, L, H, D> {
             ));
         }
         self.bring_up(false).await
+    }
+
+    /// The access point's SSID, once known.
+    pub fn ssid(&self) -> Option<&str> {
+        self.ssid.as_deref()
+    }
+
+    /// How many times the access point came up.
+    pub fn ap_starts(&self) -> u32 {
+        self.ap_starts
     }
 
     /// Raises the access point, lowering it first when `restart`. If the device ignores
@@ -350,8 +367,10 @@ impl<'p, L: Link, H: HostWifi, D: Dialer> WifiSession<'p, L, H, D> {
             )
             .into());
         };
-        self.host.prepare(&ssid, &password).await?;
+        // Set first: a profile half made by a failed or cancelled prepare still needs
+        // removing.
         self.prepared = true;
+        self.host.prepare(&ssid, &password).await?;
         self.ssid = Some(ssid.clone());
         Ok(ssid)
     }

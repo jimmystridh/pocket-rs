@@ -57,6 +57,8 @@ pub struct Faults {
     pub ignored_deletes: u32,
     /// The next connection attempts fail.
     pub failed_connects: u32,
+    /// How long each connection takes to come up (a real one takes a second or two).
+    pub connect_delay: Duration,
     /// Every reply notification is delivered this many times (BlueZ tends to deliver
     /// each about four times). 0 counts as 1.
     pub reply_copies: u32,
@@ -581,7 +583,8 @@ impl SimulatedPocket {
 impl Transport for SimulatedPocket {
     type Link = SimLink;
 
-    async fn scan(&self, _duration: Duration) -> Result<Vec<Advertisement>> {
+    async fn scan(&self, duration: Duration) -> Result<Vec<Advertisement>> {
+        tokio::time::sleep(duration).await;
         let state = self.state();
         Ok(if state.advertising && state.conn.is_none() {
             vec![Self::advertisement(&state)]
@@ -598,6 +601,10 @@ impl Transport for SimulatedPocket {
     }
 
     async fn connect(&self, address: &str, _timeout: Duration) -> Result<(SimLink, LinkEvents)> {
+        let delay = self.state().faults.connect_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         let mut state = self.state();
         if state.faults.failed_connects > 0 {
             state.faults.failed_connects -= 1;
