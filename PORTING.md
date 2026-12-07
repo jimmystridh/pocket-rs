@@ -15,3 +15,7 @@ Behaviour that differs from upstream on purpose. Each row says why.
 | Area | Upstream | Here | Why |
 |------|----------|------|-----|
 | Retried download | A refused session key is retried like any failure. | A refused key ends the download at once (`Error::KeyRejected`). | The device never changes its mind about a key; retrying only costs three connections and six seconds. |
+| Download records | One `.downloads.json` per date folder, `{size, duration_s}` or `{verified: false}`. | A sidecar per file, `<name>.mp3.json`: `{version, verified, size, duration_s, sha256, downloaded_at, transport}`. | No shared file for concurrent writers to race on, and room for a checksum. |
+| Complete copy | Verified record, same size, same listed duration. | The same, plus the file's SHA-256 must match the sidecar. | A copy changed in place to the same size (a bad repair, a sync tool) no longer justifies deleting the device's original. |
+| Device lock | None; two processes can fight over the one connection. | `DeviceLock`, an advisory file lock taken by every command that talks to the device. | A `watch` service and a manual run no longer interrupt each other's transfers. |
+| Durability | The `.part` file is renamed into place. | The `.part` file and the sidecar are synced before their renames, and the folder after. | A power cut right after "Saved" cannot leave an empty file that its record calls complete. |

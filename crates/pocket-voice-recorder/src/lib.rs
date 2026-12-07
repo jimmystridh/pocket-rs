@@ -13,6 +13,8 @@
 //!   accepted, with typed operations (status, listing, Bluetooth download, delete).
 //! - [`download::fetch`] and [`pair::pair`]: workflows over fresh connections, with
 //!   upstream's retry and safety rules.
+//! - [`store::Store`], [`sync`] and [`cleanup`]: where downloads go, downloading what is
+//!   missing, and deleting from the device only what has a verified copy.
 //! - [`Transport`] and [`Link`]: the seam to the radio. [`ble::BleTransport`] is the real
 //!   one; [`sim::SimulatedPocket`] (feature `simulator`) is an in-memory device for tests.
 //!
@@ -42,15 +44,19 @@
 #[cfg(feature = "ble")]
 pub mod ble;
 mod ble_download;
+pub mod cleanup;
 pub mod download;
 mod error;
 pub mod link;
 mod listing;
+pub mod lock;
 pub mod pair;
 pub mod protocol;
 mod session;
 #[cfg(any(test, feature = "simulator"))]
 pub mod sim;
+pub mod store;
+pub mod sync;
 mod types;
 pub mod wifi;
 

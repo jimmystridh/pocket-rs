@@ -90,6 +90,7 @@ out = [
     "crates/pocket-voice-recorder/src/ble_download.rs",
     "crates/pocket-voice-recorder/src/download.rs",
     "crates/pocket-voice-recorder/src/store.rs",
+    "crates/pocket-voice-recorder/src/pair.rs",
     "crates/pocket-voice-recorder/src/ble/",
 ]
 "src/pocket_libre/wifi.py" = ["crates/pocket-voice-recorder/src/wifi/"]
@@ -104,8 +105,10 @@ out = [
 "src/pocket_libre/config.py" = ["crates/pocket-voice-recorder-cli/src/config.rs"]
 "src/pocket_libre/cli.py" = [
     "crates/pocket-voice-recorder-cli/src/",
+    "crates/pocket-voice-recorder/src/sync.rs",
     "crates/pocket-voice-recorder/src/cleanup.rs",
     "crates/pocket-voice-recorder/src/pair.rs",
+    "crates/pocket-voice-recorder/src/lock.rs",
 ]
 "tests/test_commands.py" = ["PORTING.md#tests"]
 "tests/test_download.py" = ["PORTING.md#tests"]
