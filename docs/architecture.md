@@ -105,7 +105,7 @@ configuration through `pocket_voice_recorder_cli::configured`. A worker thread o
 `BleTransport` and runs `worker::check` on a timer: find, take the device lock, read the
 status and listing, `sync::download_each`, then optionally `cleanup`. Each change of its
 `Snapshot` is posted to the main queue, where `app::Ui` redraws the `tray-icon` menu and
-the battery drawn by `icon::render`. The worker, the menu text, the history (read from
+the device drawn by `icon::render`. The worker, the menu text, the history (read from
 sidecars) and the icon are platform-independent and tested against the simulator; only
 `app.rs` is macOS code.
 

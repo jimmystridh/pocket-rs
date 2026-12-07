@@ -44,7 +44,7 @@ First release: a port of the device-facing parts of
 
 ### Menu bar app (`pocket-voice-recorder-tray`, macOS)
 
-- `Pocket Tray`: a battery icon at the Pocket's level; downloads new recordings every 15
+- `Pocket Tray`: the Pocket drawn in the menu bar, filled to its battery level; downloads new recordings every 15
   minutes, optionally deletes what has a verified copy, and lists battery, free space,
   firmware and recent recordings. Built with `cargo xtask tray-app`. Not published.
 

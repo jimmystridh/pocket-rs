@@ -362,7 +362,8 @@ How the transfer works on the wire is in
 
 ## Menu bar app (macOS)
 
-`Pocket Tray` sits in the menu bar as a battery filled to the Pocket's level. Every 15
+`Pocket Tray` sits in the menu bar as a small drawing of the Pocket, filled from the
+bottom to its battery level. Every 15
 minutes it looks for the device; when it is around, it reads the battery, free space and
 firmware, downloads every new recording into the configured folder, and, if you tick
 **Delete from the Pocket after download**, deletes what has a verified copy (the same
