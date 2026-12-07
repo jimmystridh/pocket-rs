@@ -230,7 +230,7 @@ mod tests {
                 included: vec!["src/pocket_libre/wifi.py".into(), "tests/test_*.py".into()],
                 excluded: vec!["src/pocket_libre/web/**".into(), "tests/test_web.py".into()],
             },
-            map: Default::default(),
+            map: std::collections::BTreeMap::default(),
         }
     }
 

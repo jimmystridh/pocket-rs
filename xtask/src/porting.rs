@@ -14,11 +14,10 @@ pub(crate) fn run(root: &Path, offline: bool) -> Result<()> {
 
     let mut missing = Vec::new();
     let mut total = 0;
-    for path in file
-        .scope
-        .included
-        .iter()
-        .filter(|p| p.starts_with("tests/") && p.ends_with(".py"))
+    for path in
+        file.scope.included.iter().filter(|p| {
+            p.starts_with("tests/") && Path::new(p).extension().is_some_and(|e| e == "py")
+        })
     {
         let source = git::git(Some(&cache), &["show", &format!("{pin}:{path}")])?;
         let name = path.trim_start_matches("tests/");

@@ -1,5 +1,7 @@
 //! Repository maintenance tasks. Run with `cargo xtask <task>`.
 
+#![allow(clippy::print_stdout)]
+
 mod docs;
 mod git;
 mod porting;
