@@ -380,19 +380,36 @@ pub struct SniffArgs {
     /// How long to listen, in seconds.
     #[arg(long, default_value_t = 30)]
     pub duration: u64,
+    /// Also subscribe to the UART RX characteristic (FFD2), which drops the connection
+    /// on firmware 1.8.
+    #[arg(long)]
+    pub uart: bool,
+    /// Save the busiest stream here (MP3 audio is trimmed to its first frame).
+    #[arg(long, value_name = "PATH")]
+    pub dump: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
 pub struct ProbeArgs {
-    /// The characteristic to write [default: the command characteristic].
+    /// The characteristic to write: a UUID, or its short form as explore shows it
+    /// [default: the command characteristic, 001120A3; with --sweep: every writable one].
     #[arg(long = "char", value_name = "UUID")]
     pub characteristic: Option<String>,
-    /// What to write: text, or hex with a 0x prefix [default: APP&BAT].
+    /// What to write: text, or hex with a 0x prefix [default: APP&BAT; with --sweep:
+    /// upstream's list of probe bytes].
     #[arg(long)]
     pub data: Option<String>,
-    /// Seconds to wait for notifications.
+    /// Seconds to wait for notifications after each write.
     #[arg(long, default_value_t = 3.0)]
     pub wait: f64,
+    /// Try every payload on every writable characteristic (or --char), over a fresh
+    /// connection per characteristic, as upstream's prober does.
+    #[arg(long)]
+    pub sweep: bool,
+    /// Do not send the session key first. Without it the device answers nothing on
+    /// the command characteristic.
+    #[arg(long)]
+    pub no_auth: bool,
 }
 
 #[derive(Debug, Args)]

@@ -5,6 +5,8 @@
 //! (`AA:BB:CC:DD:EE:FF`) on Linux and Windows, a CoreBluetooth UUID on macOS, which
 //! hides MAC addresses.
 
+mod gatt;
+
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -22,6 +24,8 @@ use crate::error::{Error, LinkError, Result};
 use crate::link::{Link, LinkEvent, LinkEvents, Transport};
 use crate::protocol::uuids;
 use crate::types::{Advertisement, same_address};
+
+pub use gatt::BleGatt;
 
 fn link_error(context: &str) -> impl FnOnce(btleplug::Error) -> LinkError + '_ {
     move |error| LinkError::with_source(context, error)

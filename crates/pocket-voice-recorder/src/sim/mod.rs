@@ -16,6 +16,7 @@
 //! exist is answered `MCU&U&0` and `MCU&OFF`.
 
 mod audio;
+mod gatt;
 mod wifi;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -25,6 +26,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 pub use audio::mp3_audio;
+pub use gatt::SimGatt;
 pub use wifi::{SimDialer, SimHostWifi, SimStream};
 
 use crate::error::{Error, LinkError, Result};

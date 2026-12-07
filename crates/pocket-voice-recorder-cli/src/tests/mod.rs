@@ -5,6 +5,7 @@
 mod config;
 mod delete;
 mod device;
+mod diagnostics;
 mod doctor;
 mod download;
 mod pair;

@@ -20,6 +20,7 @@ anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 dialoguer.workspace = true
+hex.workspace = true
 indicatif.workspace = true
 jiff.workspace = true
 pocket-voice-recorder = { workspace = true, features = ["ble"] }
@@ -29,6 +30,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "
 toml_edit.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 pocket-voice-recorder = { workspace = true, features = ["ble", "simulator"] }

@@ -93,14 +93,35 @@ out = [
     "crates/pocket-voice-recorder/src/pair.rs",
     "crates/pocket-voice-recorder/src/ble/",
 ]
-"src/pocket_libre/wifi.py" = ["crates/pocket-voice-recorder/src/wifi/"]
+"src/pocket_libre/wifi.py" = [
+    "crates/pocket-voice-recorder/src/wifi/",
+    "crates/pocket-voice-recorder-cli/src/commands/wifi.rs",
+]
 "src/pocket_libre/hostwifi.py" = ["crates/pocket-voice-recorder/src/wifi/host/"]
-"src/pocket_libre/mp3repair.py" = ["crates/pocket-voice-recorder/src/repair.rs"]
-"src/pocket_libre/watch.py" = ["crates/pocket-voice-recorder/src/watch.rs"]
+"src/pocket_libre/mp3repair.py" = [
+    "crates/pocket-voice-recorder/src/repair.rs",
+    "crates/pocket-voice-recorder-cli/src/commands/repair.rs",
+]
+"src/pocket_libre/watch.py" = [
+    "crates/pocket-voice-recorder/src/watch.rs",
+    "crates/pocket-voice-recorder-cli/src/commands/download.rs",
+]
 "src/pocket_libre/scanner.py" = ["crates/pocket-voice-recorder/src/types.rs", "crates/pocket-voice-recorder-cli/src/commands/scan.rs"]
-"src/pocket_libre/explorer.py" = ["crates/pocket-voice-recorder/src/ble/diagnostics.rs"]
-"src/pocket_libre/sniffer.py" = ["crates/pocket-voice-recorder/src/ble/diagnostics.rs"]
-"src/pocket_libre/probe.py" = ["crates/pocket-voice-recorder/src/ble/diagnostics.rs"]
+"src/pocket_libre/explorer.py" = [
+    "crates/pocket-voice-recorder/src/gatt.rs",
+    "crates/pocket-voice-recorder/src/ble/gatt.rs",
+    "crates/pocket-voice-recorder-cli/src/commands/diagnostics.rs",
+]
+"src/pocket_libre/sniffer.py" = [
+    "crates/pocket-voice-recorder/src/gatt.rs",
+    "crates/pocket-voice-recorder/src/ble/gatt.rs",
+    "crates/pocket-voice-recorder-cli/src/commands/diagnostics.rs",
+]
+"src/pocket_libre/probe.py" = [
+    "crates/pocket-voice-recorder/src/gatt.rs",
+    "crates/pocket-voice-recorder/src/ble/gatt.rs",
+    "crates/pocket-voice-recorder-cli/src/commands/diagnostics.rs",
+]
 "src/pocket_libre/doctor.py" = ["crates/pocket-voice-recorder-cli/src/commands/doctor.rs"]
 "src/pocket_libre/config.py" = ["crates/pocket-voice-recorder-cli/src/config.rs"]
 "src/pocket_libre/cli.py" = [

@@ -47,6 +47,7 @@ mod ble_download;
 pub mod cleanup;
 pub mod download;
 mod error;
+pub mod gatt;
 pub mod link;
 mod listing;
 pub mod lock;

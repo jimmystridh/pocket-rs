@@ -6,6 +6,7 @@ use std::future::Future;
 use anyhow::Result;
 use pocket_voice_recorder::Transport;
 use pocket_voice_recorder::ble::BleTransport;
+use pocket_voice_recorder::gatt::GattTransport;
 use pocket_voice_recorder::wifi::host::{Auto, BackendKind, ManualStep, RealSystem, System};
 use pocket_voice_recorder::wifi::{Dialer, HostWifi, TcpDialer};
 use tokio::sync::OnceCell;
@@ -13,7 +14,7 @@ use tokio::sync::OnceCell;
 /// The machine.
 pub trait Platform: Sync {
     /// The Bluetooth transport.
-    type Transport: Transport;
+    type Transport: Transport + GattTransport;
     /// This machine's WiFi.
     type HostWifi: HostWifi;
     /// The transfer socket.
