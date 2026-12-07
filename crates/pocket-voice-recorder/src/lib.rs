@@ -59,6 +59,7 @@ pub mod sim;
 pub mod store;
 pub mod sync;
 mod types;
+pub mod watch;
 pub mod wifi;
 
 pub use ble_download::{BleTransfer, BlockDeduper, TransferProgress};
