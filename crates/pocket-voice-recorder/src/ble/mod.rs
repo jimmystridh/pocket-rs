@@ -74,34 +74,52 @@ impl BleTransport {
         }
     }
 
-    /// The known peripheral with `address`, scanning until `timeout` for it to appear.
+    /// The peripheral with `address`, once it advertises during a scan started now,
+    /// waiting up to `timeout`.
+    ///
+    /// btleplug keeps every peripheral it has seen, and CoreBluetooth's handle for one
+    /// that just disconnected fails to connect ("Peripheral no longer available") until
+    /// the device has advertised again. So a cached entry is not enough: wait for an
+    /// advertisement.
     pub async fn peripheral(&self, address: &str, timeout: Duration) -> Result<Peripheral> {
-        let deadline = Instant::now() + timeout;
+        self.advertising(address, timeout)
+            .await?
+            .ok_or_else(|| Error::DeviceNotFound {
+                address: address.to_owned(),
+            })
+    }
+
+    async fn advertising(&self, address: &str, timeout: Duration) -> Result<Option<Peripheral>> {
+        let mut events = self
+            .adapter
+            .events()
+            .await
+            .map_err(link_error("watching the adapter"))?;
         self.adapter
             .start_scan(ScanFilter::default())
             .await
             .map_err(link_error("starting a scan"))?;
-        let found = loop {
-            let peripherals = self
-                .adapter
-                .peripherals()
-                .await
-                .map_err(link_error("listing devices"))?;
-            if let Some(peripheral) = peripherals
-                .into_iter()
-                .find(|p| same_address(&address_of(p), address))
+        let deadline = Instant::now() + timeout;
+        let mut found = None;
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.next()).await {
+            let (CentralEvent::DeviceDiscovered(id)
+            | CentralEvent::DeviceUpdated(id)
+            | CentralEvent::RssiUpdate { id, .. }
+            | CentralEvent::ManufacturerDataAdvertisement { id, .. }
+            | CentralEvent::ServiceDataAdvertisement { id, .. }
+            | CentralEvent::ServicesAdvertisement { id, .. }) = event
+            else {
+                continue;
+            };
+            if let Ok(peripheral) = self.adapter.peripheral(&id).await
+                && same_address(&address_of(&peripheral), address)
             {
-                break Some(peripheral);
+                found = Some(peripheral);
+                break;
             }
-            if Instant::now() >= deadline {
-                break None;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        };
+        }
         let _ = self.adapter.stop_scan().await;
-        found.ok_or_else(|| Error::DeviceNotFound {
-            address: address.to_owned(),
-        })
+        Ok(found)
     }
 }
 
@@ -131,36 +149,10 @@ impl Transport for BleTransport {
     /// Present only if it advertises during this scan: devices seen earlier stay in
     /// btleplug's list after they have gone.
     async fn find(&self, address: &str, timeout: Duration) -> Result<Option<Advertisement>> {
-        let mut events = self
-            .adapter
-            .events()
-            .await
-            .map_err(link_error("watching the adapter"))?;
-        self.adapter
-            .start_scan(ScanFilter::default())
-            .await
-            .map_err(link_error("starting a scan"))?;
-        let deadline = Instant::now() + timeout;
-        let mut found = None;
-        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.next()).await {
-            let (CentralEvent::DeviceDiscovered(id)
-            | CentralEvent::DeviceUpdated(id)
-            | CentralEvent::RssiUpdate { id, .. }
-            | CentralEvent::ManufacturerDataAdvertisement { id, .. }
-            | CentralEvent::ServiceDataAdvertisement { id, .. }
-            | CentralEvent::ServicesAdvertisement { id, .. }) = event
-            else {
-                continue;
-            };
-            if let Ok(peripheral) = self.adapter.peripheral(&id).await
-                && same_address(&address_of(&peripheral), address)
-            {
-                found = Some(Self::advertisement(&peripheral).await);
-                break;
-            }
+        match self.advertising(address, timeout).await? {
+            Some(peripheral) => Ok(Some(Self::advertisement(&peripheral).await)),
+            None => Ok(None),
         }
-        let _ = self.adapter.stop_scan().await;
-        Ok(found)
     }
 
     async fn connect(&self, address: &str, timeout: Duration) -> Result<(BleLink, LinkEvents)> {
