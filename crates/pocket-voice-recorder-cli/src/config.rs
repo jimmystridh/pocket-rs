@@ -361,28 +361,42 @@ mod tests {
         Vars::default().with("HOME", home.to_string_lossy())
     }
 
+    /// `path` made absolute on this system: on Windows that takes a drive.
+    fn abs(path: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.to_owned()
+        })
+    }
+
+    fn with(vars: Vars, name: &str, path: &str) -> Vars {
+        vars.with(name, abs(path).to_string_lossy())
+    }
+
     #[test]
     fn the_config_lives_under_xdg_config_home() {
-        let v = Vars::default().with("HOME", "/home/me");
+        let v = with(Vars::default(), "HOME", "/home/me");
         assert_eq!(
             v.config_path().unwrap(),
-            Path::new("/home/me/.config/pocket-voice-recorder/config.toml")
+            abs("/home/me/.config/pocket-voice-recorder/config.toml")
         );
-        let v = v.with("XDG_CONFIG_HOME", "/cfg");
+        let v = with(v, "XDG_CONFIG_HOME", "/cfg");
         assert_eq!(
             v.config_path().unwrap(),
-            Path::new("/cfg/pocket-voice-recorder/config.toml")
+            abs("/cfg/pocket-voice-recorder/config.toml")
         );
         let v = v.with("XDG_CONFIG_HOME", "relative/ignored");
-        assert!(v.config_path().unwrap().starts_with("/home/me/.config"));
-        let v = v.with("POCKET_CONFIG", "~/elsewhere.toml");
-        assert_eq!(
-            v.config_path().unwrap(),
-            Path::new("/home/me/elsewhere.toml")
+        assert!(
+            v.config_path()
+                .unwrap()
+                .starts_with(abs("/home/me/.config"))
         );
+        let v = v.with("POCKET_CONFIG", "~/elsewhere.toml");
+        assert_eq!(v.config_path().unwrap(), abs("/home/me/elsewhere.toml"));
         assert_eq!(
-            Vars::default().with("HOME", "/h").lock_path().unwrap(),
-            Path::new("/h/.local/state/pocket-voice-recorder/device.lock")
+            with(Vars::default(), "HOME", "/h").lock_path().unwrap(),
+            abs("/h/.local/state/pocket-voice-recorder/device.lock")
         );
     }
 
