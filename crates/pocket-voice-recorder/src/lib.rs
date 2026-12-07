@@ -1,1 +1,64 @@
-//! Talk to a Pocket AI voice recorder.
+//! Talk to a [Pocket](https://heypocket.com) AI voice recorder without the vendor app or
+//! cloud: pair it, read its status, list, download and delete recordings over Bluetooth
+//! LE or its WiFi access point.
+//!
+//! This is a Rust port of the device-facing parts of
+//! [pocket-libre](https://github.com/shahcolate/pocket-libre). The protocol it implements
+//! is described in `docs/protocol.md` in the repository.
+//!
+//! # Layers
+//!
+//! - [`protocol`]: the GATT layout and the `APP&`/`MCU&` text commands, as types.
+//! - [`Connection`] and [`Pocket`]: one connection, before and after a session key is
+//!   accepted, with typed operations (status, listing, Bluetooth download, delete).
+//! - [`Transport`] and [`Link`]: the seam to the radio. [`ble::BleTransport`] is the real
+//!   one; [`sim::SimulatedPocket`] (feature `simulator`) is an in-memory device for tests.
+//!
+//! # Example
+//!
+//! ```no_run
+//! # async fn example() -> pocket_voice_recorder::Result<()> {
+//! use pocket_voice_recorder::{Pocket, SessionKey, ble::BleTransport};
+//!
+//! let transport = BleTransport::new().await?;
+//! let key: SessionKey = "ABCDEFGH12345678".parse()?;
+//! let pocket = Pocket::connect(&transport, "12345678-90AB-CDEF-1234-567890ABCDEF", &key).await?;
+//! println!("battery: {}%", pocket.battery().await?);
+//! for recording in pocket.recordings().await? {
+//!     println!("{recording}");
+//! }
+//! pocket.close().await;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The library never prints. Long-running operations report progress through callbacks
+//! and log through [`tracing`].
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+#[cfg(feature = "ble")]
+pub mod ble;
+mod ble_download;
+mod error;
+pub mod link;
+mod listing;
+pub mod protocol;
+mod session;
+#[cfg(any(test, feature = "simulator"))]
+pub mod sim;
+mod types;
+pub mod wifi;
+
+pub use ble_download::{BleTransfer, BlockDeduper, TransferProgress};
+pub use error::{Error, LinkError, Result};
+pub use link::{Link, LinkEvent, LinkEvents, Transport};
+pub use listing::Listing;
+pub use session::{
+    Connection, DeleteOutcome, DeviceStatus, LoginOutcome, Mark, Pocket, Received, Timing,
+};
+pub use types::{
+    Advertisement, DeviceState, Firmware, FirmwareSupport, Recording, RecordingDate, RecordingId,
+    RecordingName, SessionKey, Storage, group_thousands, is_likely_pocket, is_safe_id,
+    same_address, sort_chronologically,
+};

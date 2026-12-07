@@ -1,0 +1,341 @@
+//! The Bluetooth LE transport, on [btleplug](https://docs.rs/btleplug): CoreBluetooth on
+//! macOS, BlueZ on Linux, WinRT on Windows.
+//!
+//! Addresses are what the platform identifies devices by: a MAC address
+//! (`AA:BB:CC:DD:EE:FF`) on Linux and Windows, a CoreBluetooth UUID on macOS, which
+//! hides MAC addresses.
+
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use btleplug::api::{
+    Central, CentralEvent, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType,
+};
+use btleplug::platform::{Adapter, Manager, Peripheral};
+use futures::StreamExt as _;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use crate::error::{Error, LinkError, Result};
+use crate::link::{Link, LinkEvent, LinkEvents, Transport};
+use crate::protocol::uuids;
+use crate::types::{Advertisement, same_address};
+
+fn link_error(context: &str) -> impl FnOnce(btleplug::Error) -> LinkError + '_ {
+    move |error| LinkError::with_source(context, error)
+}
+
+/// Finds and connects to Pockets over Bluetooth, through the first adapter.
+#[derive(Debug, Clone)]
+pub struct BleTransport {
+    adapter: Adapter,
+}
+
+impl BleTransport {
+    /// Uses the first Bluetooth adapter.
+    ///
+    /// On macOS the terminal running this needs Bluetooth permission (System Settings,
+    /// Privacy & Security, Bluetooth).
+    pub async fn new() -> Result<Self> {
+        let manager = Manager::new()
+            .await
+            .map_err(|e| Error::NoAdapter(e.to_string()))?;
+        let adapter = manager
+            .adapters()
+            .await
+            .map_err(|e| Error::NoAdapter(e.to_string()))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::NoAdapter("no Bluetooth adapter found".into()))?;
+        Ok(Self { adapter })
+    }
+
+    /// The adapter in use, for direct access to btleplug.
+    pub fn adapter(&self) -> &Adapter {
+        &self.adapter
+    }
+
+    async fn advertisement(peripheral: &Peripheral) -> Advertisement {
+        let properties = peripheral.properties().await.ok().flatten();
+        Advertisement {
+            address: address_of(peripheral),
+            name: properties.as_ref().and_then(|p| {
+                p.local_name
+                    .clone()
+                    .or_else(|| p.advertisement_name.clone())
+            }),
+            rssi: properties.and_then(|p| p.rssi),
+        }
+    }
+
+    /// The known peripheral with `address`, scanning until `timeout` for it to appear.
+    pub async fn peripheral(&self, address: &str, timeout: Duration) -> Result<Peripheral> {
+        let deadline = Instant::now() + timeout;
+        self.adapter
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(link_error("starting a scan"))?;
+        let found = loop {
+            let peripherals = self
+                .adapter
+                .peripherals()
+                .await
+                .map_err(link_error("listing devices"))?;
+            if let Some(peripheral) = peripherals
+                .into_iter()
+                .find(|p| same_address(&address_of(p), address))
+            {
+                break Some(peripheral);
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+        let _ = self.adapter.stop_scan().await;
+        found.ok_or_else(|| Error::DeviceNotFound {
+            address: address.to_owned(),
+        })
+    }
+}
+
+impl Transport for BleTransport {
+    type Link = BleLink;
+
+    async fn scan(&self, duration: Duration) -> Result<Vec<Advertisement>> {
+        self.adapter
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(link_error("starting a scan"))?;
+        tokio::time::sleep(duration).await;
+        let peripherals = self
+            .adapter
+            .peripherals()
+            .await
+            .map_err(link_error("listing devices"));
+        let _ = self.adapter.stop_scan().await;
+        let mut found = Vec::new();
+        for peripheral in peripherals? {
+            found.push(Self::advertisement(&peripheral).await);
+        }
+        found.sort_by_key(|a| std::cmp::Reverse(a.rssi.unwrap_or(i16::MIN)));
+        Ok(found)
+    }
+
+    /// Present only if it advertises during this scan: devices seen earlier stay in
+    /// btleplug's list after they have gone.
+    async fn find(&self, address: &str, timeout: Duration) -> Result<Option<Advertisement>> {
+        let mut events = self
+            .adapter
+            .events()
+            .await
+            .map_err(link_error("watching the adapter"))?;
+        self.adapter
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(link_error("starting a scan"))?;
+        let deadline = Instant::now() + timeout;
+        let mut found = None;
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.next()).await {
+            let (CentralEvent::DeviceDiscovered(id)
+            | CentralEvent::DeviceUpdated(id)
+            | CentralEvent::RssiUpdate { id, .. }
+            | CentralEvent::ManufacturerDataAdvertisement { id, .. }
+            | CentralEvent::ServiceDataAdvertisement { id, .. }
+            | CentralEvent::ServicesAdvertisement { id, .. }) = event
+            else {
+                continue;
+            };
+            if let Ok(peripheral) = self.adapter.peripheral(&id).await
+                && same_address(&address_of(&peripheral), address)
+            {
+                found = Some(Self::advertisement(&peripheral).await);
+                break;
+            }
+        }
+        let _ = self.adapter.stop_scan().await;
+        Ok(found)
+    }
+
+    async fn connect(&self, address: &str, timeout: Duration) -> Result<(BleLink, LinkEvents)> {
+        prefer_le_bearer(address).await;
+        let peripheral = self.peripheral(address, timeout).await?;
+        tokio::time::timeout(timeout, peripheral.connect())
+            .await
+            .map_err(|_| LinkError::new(format!("connecting timed out after {timeout:?}")))?
+            .map_err(link_error("connecting"))?;
+        match BleLink::open(&self.adapter, peripheral.clone(), timeout).await {
+            Ok(opened) => Ok(opened),
+            Err(error) => {
+                let _ = peripheral.disconnect().await;
+                Err(error)
+            }
+        }
+    }
+}
+
+/// One Bluetooth connection to a Pocket.
+#[derive(Debug)]
+pub struct BleLink {
+    peripheral: Peripheral,
+    command: Characteristic,
+    audio: Characteristic,
+    forwarder: JoinHandle<()>,
+}
+
+impl BleLink {
+    async fn open(
+        adapter: &Adapter,
+        peripheral: Peripheral,
+        timeout: Duration,
+    ) -> Result<(Self, LinkEvents)> {
+        peripheral
+            .discover_services_with_timeout(timeout)
+            .await
+            .map_err(link_error("discovering services"))?;
+        let characteristic = |uuid| {
+            peripheral
+                .characteristics()
+                .into_iter()
+                .find(|c| c.uuid == uuid)
+                .ok_or_else(|| {
+                    LinkError::new(format!(
+                        "characteristic {uuid} not found; is this a Pocket?"
+                    ))
+                })
+        };
+        let command = characteristic(uuids::COMMAND)?;
+        let audio = characteristic(uuids::AUDIO)?;
+
+        // Both streams are opened before subscribing, so no early reply is missed.
+        let mut notifications = peripheral
+            .notifications()
+            .await
+            .map_err(link_error("opening notifications"))?;
+        let mut central = adapter
+            .events()
+            .await
+            .map_err(link_error("watching the adapter"))?;
+        peripheral
+            .subscribe(&command)
+            .await
+            .map_err(link_error("subscribing to replies"))?;
+
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let id = peripheral.id();
+        let forwarder = tokio::spawn(async move {
+            loop {
+                let event = tokio::select! {
+                    notification = notifications.next() => match notification {
+                        Some(n) if n.uuid == uuids::COMMAND => LinkEvent::Reply(n.value),
+                        Some(n) if n.uuid == uuids::AUDIO => LinkEvent::Audio(n.value),
+                        Some(_) => continue,
+                        None => LinkEvent::Disconnected,
+                    },
+                    central_event = central.next() => match central_event {
+                        Some(CentralEvent::DeviceDisconnected(gone)) if gone == id => {
+                            LinkEvent::Disconnected
+                        }
+                        Some(_) => continue,
+                        None => LinkEvent::Disconnected,
+                    },
+                };
+                let last = event == LinkEvent::Disconnected;
+                if sender.send(event).is_err() || last {
+                    return;
+                }
+            }
+        });
+        Ok((
+            Self {
+                peripheral,
+                command,
+                audio,
+                forwarder,
+            },
+            receiver,
+        ))
+    }
+
+    /// The connected peripheral, for direct access to btleplug.
+    pub fn peripheral(&self) -> &Peripheral {
+        &self.peripheral
+    }
+}
+
+impl Link for BleLink {
+    async fn write_command(&self, payload: &[u8]) -> Result<(), LinkError> {
+        self.peripheral
+            .write(&self.command, payload, WriteType::WithoutResponse)
+            .await
+            .map_err(link_error("writing a command"))
+    }
+
+    async fn set_audio_subscription(&self, subscribed: bool) -> Result<(), LinkError> {
+        if subscribed {
+            self.peripheral.subscribe(&self.audio).await
+        } else {
+            self.peripheral.unsubscribe(&self.audio).await
+        }
+        .map_err(link_error("changing the audio subscription"))
+    }
+
+    async fn disconnect(&self) -> Result<(), LinkError> {
+        let _ = self.peripheral.unsubscribe(&self.command).await;
+        let result = self
+            .peripheral
+            .disconnect()
+            .await
+            .map_err(link_error("disconnecting"));
+        self.forwarder.abort();
+        result
+    }
+}
+
+impl Drop for BleLink {
+    fn drop(&mut self) {
+        self.forwarder.abort();
+    }
+}
+
+/// The address the user knows a device by on this platform.
+pub fn address_of(peripheral: &Peripheral) -> String {
+    if cfg!(target_os = "macos") {
+        peripheral.id().to_string().to_uppercase()
+    } else {
+        peripheral.address().to_string()
+    }
+}
+
+/// Tells BlueZ to use the LE bearer instead of trying BR/EDR first (Linux only).
+///
+/// BlueZ can choose Classic Bluetooth for a device whose cached record has both bearers,
+/// which ends in a page timeout: the Pocket is LE only. This changes BlueZ's per-device
+/// preference without pairing. Best effort, once per address per process: older BlueZ
+/// versions lack the setting (upstream #38, #41).
+async fn prefer_le_bearer(address: &str) {
+    static DONE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let first_time = DONE
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(address.to_uppercase());
+    if !first_time {
+        return;
+    }
+    let child = tokio::process::Command::new("bluetoothctl")
+        .args(["--timeout", "5", "bearer", address, "le"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
+    if let Ok(mut child) = child {
+        let _ = tokio::time::timeout(Duration::from_secs(6), child.wait()).await;
+    }
+}

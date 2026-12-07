@@ -60,6 +60,9 @@ print_stdout = "warn"
 print_stderr = "warn"
 todo = "warn"
 unwrap_used = "warn"
+unused_async = "allow"
+unused_async_trait_impl = "allow"
+similar_names = "allow"
 
 [profile.release]
 lto = "thin"
