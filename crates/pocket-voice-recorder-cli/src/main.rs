@@ -5,9 +5,11 @@ use pocket_voice_recorder_cli::{RealPlatform, Terminal, Ui, Vars, verbosity};
 use tracing_subscriber::EnvFilter;
 
 fn init_logging(verbose: u8) {
+    // btleplug logs its own internal errors (on every macOS disconnect, for one); what
+    // matters reaches the user as this program's errors. Shown from -vv.
     let default = match verbose {
-        0 => "warn",
-        1 => "warn,pocket_voice_recorder=info,pocket_voice_recorder_cli=info",
+        0 => "warn,btleplug=off",
+        1 => "warn,btleplug=off,pocket_voice_recorder=info,pocket_voice_recorder_cli=info",
         2 => "warn,pocket_voice_recorder=debug,pocket_voice_recorder_cli=debug",
         _ => "info,pocket_voice_recorder=trace,pocket_voice_recorder_cli=trace",
     };
@@ -15,6 +17,7 @@ fn init_logging(verbose: u8) {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .with_target(verbose > 1)
         .init();
 }
