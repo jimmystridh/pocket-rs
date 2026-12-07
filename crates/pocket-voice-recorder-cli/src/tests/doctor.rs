@@ -217,19 +217,19 @@ async fn a_failed_scan_fails() {
     env.sim.no_adapter = true;
     let run = env.run(&["doctor", "--json"]).await.failed(1);
     let value = run.json();
-    let bluetooth = value["checks"]
+    // On Linux an adapter check comes first; the scan's is the one that fails.
+    let scan = value["checks"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["area"] == "Bluetooth")
-        .unwrap();
-    assert_eq!(bluetooth["status"], "fail");
-    assert!(
-        bluetooth["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("Scanning failed")
-    );
+        .find(|c| {
+            c["area"] == "Bluetooth"
+                && c["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("Scanning failed"))
+        })
+        .unwrap_or_else(|| panic!("no failed scan in {value}"));
+    assert_eq!(scan["status"], "fail");
 }
 
 #[tokio::test(start_paused = true)]
