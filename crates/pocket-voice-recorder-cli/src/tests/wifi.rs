@@ -207,9 +207,13 @@ async fn a_lost_link_stops_the_batch_still_summarises_and_deletes_nothing() {
     let first = env.recording_path(DATE, NAME);
     let pocket = env.pocket().clone();
     let drop_after_the_first = async {
-        while !first.exists() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(600), async {
+            while !first.exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the first recording never arrived");
         pocket.drop_link();
     };
     let (run, ()) = tokio::join!(

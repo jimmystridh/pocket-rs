@@ -199,11 +199,12 @@ impl Env {
         Self::with(SimulatedPocket::new())
     }
 
-    /// `pocket`, configured for `pocket`.
+    /// `pocket`, configured for `pocket`. The folder is a literal string: Windows paths
+    /// hold backslashes, which a basic TOML string would read as escapes.
     pub fn with(pocket: SimulatedPocket) -> Self {
         let env = Self::unconfigured(pocket);
         env.write_config(&format!(
-            "[device]\naddress = \"{}\"\nsession_key = \"{}\"\n\n[output]\ndirectory = \"{}\"\n",
+            "[device]\naddress = \"{}\"\nsession_key = \"{}\"\n\n[output]\ndirectory = '{}'\n",
             SimulatedPocket::ADDRESS,
             SimulatedPocket::KEY,
             env.output().display()
@@ -285,7 +286,7 @@ pub(crate) fn audio_of(pocket: &SimulatedPocket, date: &str, name: &str) -> Vec<
     pocket.recording(date, name).expect("on the device")
 }
 
-/// Every file below `dir`, relative, sorted.
+/// Every file below `dir`, relative with `/` on every system, sorted.
 pub(crate) fn files_below(dir: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -296,7 +297,13 @@ pub(crate) fn files_below(dir: &Path) -> Vec<String> {
             if path.is_dir() {
                 walk(root, &path, found);
             } else {
-                found.push(path.strip_prefix(root).unwrap().display().to_string());
+                let relative: Vec<String> = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                found.push(relative.join("/"));
             }
         }
     }
