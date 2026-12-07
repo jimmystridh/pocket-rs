@@ -52,6 +52,7 @@ mod listing;
 pub mod lock;
 pub mod pair;
 pub mod protocol;
+pub mod repair;
 mod session;
 #[cfg(any(test, feature = "simulator"))]
 pub mod sim;
