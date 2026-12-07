@@ -11,6 +11,8 @@
 //! - [`protocol`]: the GATT layout and the `APP&`/`MCU&` text commands, as types.
 //! - [`Connection`] and [`Pocket`]: one connection, before and after a session key is
 //!   accepted, with typed operations (status, listing, Bluetooth download, delete).
+//! - [`download::fetch`] and [`pair::pair`]: workflows over fresh connections, with
+//!   upstream's retry and safety rules.
 //! - [`Transport`] and [`Link`]: the seam to the radio. [`ble::BleTransport`] is the real
 //!   one; [`sim::SimulatedPocket`] (feature `simulator`) is an in-memory device for tests.
 //!
@@ -40,9 +42,11 @@
 #[cfg(feature = "ble")]
 pub mod ble;
 mod ble_download;
+pub mod download;
 mod error;
 pub mod link;
 mod listing;
+pub mod pair;
 pub mod protocol;
 mod session;
 #[cfg(any(test, feature = "simulator"))]

@@ -19,7 +19,10 @@ pub(crate) enum AudioSink {
     #[default]
     Off,
     /// Subscribed only so a transfer runs (the WiFi path switches it away).
-    #[cfg_attr(not(test), expect(dead_code, reason = "the WiFi session arrives in M6"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the WiFi session arrives in M6")
+    )]
     Discard {
         /// Bytes thrown away.
         bytes: u64,

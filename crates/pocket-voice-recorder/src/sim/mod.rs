@@ -232,6 +232,11 @@ impl SimulatedPocket {
         self
     }
 
+    /// Pairs the device with `key` from now on, as another app would.
+    pub fn set_key(&self, key: &str) {
+        self.state().key = Some(key.to_owned());
+    }
+
     /// Adds a recording of `seconds` of generated MP3 audio.
     #[must_use]
     pub fn with_recording(self, date: &str, name: &str, seconds: u32) -> Self {
