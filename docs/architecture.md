@@ -52,6 +52,7 @@ complete. `BleTransfer` receives a recording's audio notifications, removes firm
   and says whether exactly the announced size arrived ("verified"). A refused key ends it
   at once.
 - `store::Store` is the recordings folder. `save_recording` writes `<date>/<name>.mp3`
+  (`<name>.mp3` with `Layout::Flat`)
   through a synced `.part` file and an atomic rename, with a sidecar
   `<name>.mp3.json` (`Sidecar`: size, duration, SHA-256, time, transport).
   `has_complete_copy` is the rule deletion trusts: verified, size and hash still match, and the duration

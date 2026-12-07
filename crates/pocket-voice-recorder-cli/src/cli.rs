@@ -227,7 +227,7 @@ pub struct DownloadArgs {
     /// The recording's name, as `list` shows it.
     #[arg(long)]
     pub timestamp: String,
-    /// Save here instead of <output dir>/<date>/<timestamp>.mp3. The sidecar goes next
+    /// Save here instead of the output folder. The sidecar goes next
     /// to it; `delete --downloaded` only looks in the output folder.
     #[arg(long, short)]
     pub output: Option<PathBuf>,

@@ -165,7 +165,8 @@ $ pocket watch                     # stay running, download whenever the device 
 $ pocket wifi-transfer             # the same as download-all, at about 1 MB/s
 ```
 
-Recordings go to `~/Pocket Recordings/<date>/<timestamp>.mp3`: 16 kHz mono MP3, about
+Recordings go to `~/Pocket Recordings/<date>/<timestamp>.mp3` (or straight into the
+folder, `<timestamp>.mp3`, with `output.layout = "flat"`): 16 kHz mono MP3, about
 32 kbit/s. Each gets a sidecar, `<timestamp>.mp3.json`, holding the size the device
 announced, its listed duration, a SHA-256, when and over which transport it came. A
 download is **verified** when exactly the announced size arrived. Files are written to a
@@ -290,6 +291,7 @@ default.
 | `device.address` | `--address` | `POCKET_ADDRESS` | none: `setup` or `pair` |
 | `device.session_key` | `--key` | `POCKET_SESSION_KEY` | none |
 | `output.directory` | `--output-dir` | `POCKET_OUTPUT_DIR` | `~/Pocket Recordings` |
+| `output.layout` | | `POCKET_OUTPUT_LAYOUT` | `dated`: a folder per date; `flat`: none |
 | `wifi.backend` | `--wifi` | | `auto` |
 | `wifi.iface` | `--iface` | | the first WiFi interface |
 

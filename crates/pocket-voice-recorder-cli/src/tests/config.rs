@@ -42,6 +42,9 @@ async fn set_checks_the_value() {
     env.run(&["config", "set", "wifi.backend", "carrier-pigeon"])
         .await
         .failed(1);
+    env.run(&["config", "set", "output.layout", "by-month"])
+        .await
+        .failed(1);
     env.run(&["config", "set", "no.such", "x"]).await.failed(1);
     assert!(!env.config_path().exists());
 }

@@ -217,8 +217,8 @@ Options:
           The recording's name, as `list` shows it
 
   -o, --output <OUTPUT>
-          Save here instead of <output dir>/<date>/<timestamp>.mp3. The sidecar goes next to it;
-          `delete --downloaded` only looks in the output folder
+          Save here instead of the output folder. The sidecar goes next to it; `delete --downloaded`
+          only looks in the output folder
 
       --output-dir <DIR>
           Where downloads go [default: the configured folder]

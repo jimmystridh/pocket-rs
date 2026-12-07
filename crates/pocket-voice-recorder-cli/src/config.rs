@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use pocket_voice_recorder::SessionKey;
+use pocket_voice_recorder::store::Layout;
 use pocket_voice_recorder::wifi::host::BackendKind;
 use toml_edit::{DocumentMut, Item, value};
 
@@ -100,15 +101,17 @@ pub enum Setting {
     Address,
     SessionKey,
     OutputDir,
+    OutputLayout,
     WifiBackend,
     WifiIface,
 }
 
 impl Setting {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Address,
         Self::SessionKey,
         Self::OutputDir,
+        Self::OutputLayout,
         Self::WifiBackend,
         Self::WifiIface,
     ];
@@ -119,6 +122,7 @@ impl Setting {
             Self::Address => ("device", "address"),
             Self::SessionKey => ("device", "session_key"),
             Self::OutputDir => ("output", "directory"),
+            Self::OutputLayout => ("output", "layout"),
             Self::WifiBackend => ("wifi", "backend"),
             Self::WifiIface => ("wifi", "iface"),
         }
@@ -151,6 +155,9 @@ impl Setting {
             }
             Self::WifiBackend => {
                 value.parse::<BackendKind>()?;
+            }
+            Self::OutputLayout => {
+                value.parse::<Layout>()?;
             }
             Self::Address | Self::OutputDir | Self::WifiIface => {
                 if value.trim().is_empty() {
@@ -269,6 +276,7 @@ pub struct Settings {
     pub address: Option<String>,
     key: Option<String>,
     pub output_dir: PathBuf,
+    pub output_layout: Layout,
     pub wifi_backend: BackendKind,
     pub wifi_iface: Option<String>,
 }
@@ -291,6 +299,12 @@ impl Settings {
         };
         let output_dir = pick(None, "POCKET_OUTPUT_DIR", Setting::OutputDir)
             .unwrap_or_else(|| DEFAULT_OUTPUT_DIR.to_owned());
+        let output_layout = match pick(None, "POCKET_OUTPUT_LAYOUT", Setting::OutputLayout) {
+            Some(name) => name
+                .parse()
+                .context("output.layout (POCKET_OUTPUT_LAYOUT or the config file)")?,
+            None => Layout::Dated,
+        };
         let wifi_backend = match file.get(Setting::WifiBackend) {
             Some(name) => name
                 .parse()
@@ -301,6 +315,7 @@ impl Settings {
             address: pick(address, "POCKET_ADDRESS", Setting::Address),
             key: pick(key, "POCKET_SESSION_KEY", Setting::SessionKey),
             output_dir: vars.expand(Path::new(&output_dir)),
+            output_layout,
             wifi_backend,
             wifi_iface: file.get(Setting::WifiIface).map(str::to_owned),
         })

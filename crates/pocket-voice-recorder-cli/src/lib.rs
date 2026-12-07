@@ -97,6 +97,7 @@ impl<P: Platform> Ctx<'_, P> {
     /// The download store, at `flag` or the configured folder.
     pub fn store(&self, flag: Option<&Path>) -> Store {
         Store::new(self.settings.output_dir(flag, &self.vars))
+            .with_layout(self.settings.output_layout)
     }
 
     pub fn lock_path(&self) -> Result<PathBuf> {

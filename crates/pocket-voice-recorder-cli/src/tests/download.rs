@@ -120,6 +120,41 @@ async fn download_all_fetches_everything_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn download_all_into_a_flat_folder() {
+    let env = Env::with(two_recordings());
+    env.run(&["config", "set", "output.layout", "flat"])
+        .await
+        .ok();
+    env.run(&["download-all"]).await.ok();
+    assert_eq!(
+        files_below(&env.output()),
+        [
+            format!("{NAME}.mp3"),
+            format!("{NAME}.mp3.json"),
+            format!("{LATER}.mp3"),
+            format!("{LATER}.mp3.json"),
+        ]
+    );
+    let run = env.run(&["sync"]).await.ok();
+    assert!(run.out.contains("all already downloaded"), "{}", run.out);
+    let run = env.run(&["doctor", "--no-scan"]).await;
+    assert!(run.out.contains("2 recording(s)"), "{}", run.out);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_layout_can_come_from_the_environment() {
+    let mut env = Env::with(two_recordings());
+    env.vars = env.vars.clone().with("POCKET_OUTPUT_LAYOUT", "flat");
+    env.run(&["download", "--date", DATE, "--timestamp", NAME])
+        .await
+        .ok();
+    assert!(env.output().join(format!("{NAME}.mp3")).is_file());
+    env.vars = env.vars.clone().with("POCKET_OUTPUT_LAYOUT", "by-month");
+    let run = env.run(&["list"]).await.failed(1);
+    assert!(run.err.contains("output.layout"), "{}", run.err);
+}
+
+#[tokio::test(start_paused = true)]
 async fn download_all_counts_only_what_it_downloaded() {
     let env = Env::with(two_recordings().with_recording(DATE, OTHER, 2));
     let existing = env.recording_path(DATE, NAME);

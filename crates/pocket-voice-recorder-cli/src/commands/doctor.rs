@@ -139,24 +139,25 @@ fn check_device(settings: &Settings) -> Check {
 }
 
 /// `root/<date>/*.mp3`, newest name first.
+/// The recordings in `root` and its date folders, whichever layout saved them.
 fn recordings(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let Ok(dates) = fs::read_dir(root) else {
+    let Ok(entries) = fs::read_dir(root) else {
         return found;
     };
-    for date in dates.flatten() {
-        if !date.file_type().is_ok_and(|t| t.is_dir()) {
+    let is_mp3 = |p: &PathBuf| p.extension().is_some_and(|e| e == "mp3");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if is_mp3(&path) {
+                found.push(path);
+            }
             continue;
         }
-        let Ok(files) = fs::read_dir(date.path()) else {
+        let Ok(files) = fs::read_dir(&path) else {
             continue;
         };
-        found.extend(
-            files
-                .flatten()
-                .map(|f| f.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "mp3")),
-        );
+        found.extend(files.flatten().map(|f| f.path()).filter(is_mp3));
     }
     found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
     found

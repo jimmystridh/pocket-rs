@@ -1,13 +1,16 @@
 //! Where downloads go, and what is known about each.
 //!
-//! A [`Store`] keeps recordings as `<root>/<date>/<name>.mp3`, each with a sidecar
-//! `<name>.mp3.json` ([`Sidecar`]) saying what its download checked. The sidecar is what
+//! A [`Store`] keeps recordings as `<root>/<date>/<name>.mp3` (or `<root>/<name>.mp3`,
+//! with [`Layout::Flat`]), each with a sidecar `<name>.mp3.json` ([`Sidecar`]) saying
+//! what its download checked. The sidecar is what
 //! makes deleting from the device safe: only a copy whose download was verified, and
 //! that still matches what was written, counts as complete.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -106,16 +109,73 @@ pub struct Saved {
     pub sidecar: Sidecar,
 }
 
-/// The download directory: `<root>/<date>/<name>.mp3`, each with a [`Sidecar`].
+/// How a [`Store`] arranges recordings under its root.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// `<root>/<date>/<name>.mp3`, a folder per device date, as upstream.
+    #[default]
+    Dated,
+    /// `<root>/<name>.mp3`: the names carry the date and time already.
+    Flat,
+}
+
+impl Layout {
+    /// Its name in configuration: `dated` or `flat`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dated => "dated",
+            Self::Flat => "flat",
+        }
+    }
+}
+
+impl fmt::Display for Layout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Layout {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "dated" => Ok(Self::Dated),
+            "flat" => Ok(Self::Flat),
+            _ => Err(Error::Invalid {
+                what: "layout (dated or flat)",
+                value: s.to_owned(),
+            }),
+        }
+    }
+}
+
+/// The download directory, arranged by its [`Layout`], each recording with a [`Sidecar`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Store {
     root: PathBuf,
+    layout: Layout,
 }
 
 impl Store {
-    /// A store rooted at `root`, which need not exist yet.
+    /// A store rooted at `root`, which need not exist yet, with a folder per date.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            layout: Layout::Dated,
+        }
+    }
+
+    /// The same store, arranged by `layout`.
+    #[must_use]
+    pub fn with_layout(mut self, layout: Layout) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    /// How recordings are arranged.
+    pub fn layout(&self) -> Layout {
+        self.layout
     }
 
     /// The root directory.
@@ -125,7 +185,10 @@ impl Store {
 
     /// Where `id` is saved.
     pub fn path_for(&self, id: &RecordingId) -> PathBuf {
-        self.root.join(id.date.as_str()).join(id.file_name())
+        match self.layout {
+            Layout::Dated => self.root.join(id.date.as_str()).join(id.file_name()),
+            Layout::Flat => self.root.join(id.file_name()),
+        }
     }
 
     /// Whether `id` should be downloaded: it is missing, or its copy is marked
@@ -321,6 +384,27 @@ mod tests {
             .collect();
         files.sort();
         assert_eq!(files, ["PH261201090000.mp3", "PH261201090000.mp3.json"]);
+    }
+
+    #[test]
+    fn a_flat_store_saves_beside_the_others_and_finds_its_copies() {
+        let (_dir, store) = store();
+        let store = store.with_layout(Layout::Flat);
+        let saved = store.save(&rec(30), b"audio", true, Via::Ble).unwrap();
+        assert_eq!(saved.path, store.root().join("PH261201090000.mp3"));
+        assert!(store.root().join("PH261201090000.mp3.json").is_file());
+        assert!(!store.needs_download(&rec(30).id));
+        assert!(store.has_complete_copy(&rec(30)));
+    }
+
+    #[test]
+    fn layouts_parse_from_their_names() {
+        for layout in [Layout::Dated, Layout::Flat] {
+            assert_eq!(layout.to_string().parse::<Layout>().unwrap(), layout);
+        }
+        assert_eq!(" Flat ".parse::<Layout>().unwrap(), Layout::Flat);
+        assert!("by-date".parse::<Layout>().is_err());
+        assert_eq!(Store::new("x").layout(), Layout::Dated);
     }
 
     #[test]

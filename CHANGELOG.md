@@ -20,7 +20,7 @@ First release: a port of the device-facing parts of
   fragments removed, and confirmed deletion.
 - Downloads retried on fresh connections; a refused key ends them at once.
 - `Store`: the recordings folder with a sidecar per file (size, duration, SHA-256,
-  transport), written atomically and synced.
+  transport), written atomically and synced; a folder per date, or flat (`Layout`).
 - `sync` (download what is missing), `cleanup` (delete only what has a complete copy),
   `watch` (sync whenever the device is around) and `pair` (pair a reset device).
 - WiFi transfer: the access point handshake, the TCP stream, and joining the device's
@@ -40,7 +40,7 @@ First release: a port of the device-facing parts of
 - `--json` on every command, `--exec` after each saved recording, and exit codes 0, 1,
   2 and 130.
 - Config at `$XDG_CONFIG_HOME/pocket-voice-recorder/config.toml`, with flag, environment
-  and file precedence.
+  and file precedence; `output.layout = "flat"` saves recordings without date folders.
 
 Differences from upstream are listed in [PORTING.md](PORTING.md#divergences).
 
