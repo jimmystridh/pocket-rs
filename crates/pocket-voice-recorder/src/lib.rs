@@ -43,6 +43,7 @@
 #![deny(missing_docs)]
 
 #[cfg(feature = "ble")]
+pub mod agent;
 pub mod ble;
 mod ble_download;
 pub mod cleanup;

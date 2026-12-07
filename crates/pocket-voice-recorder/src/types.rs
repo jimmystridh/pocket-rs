@@ -97,6 +97,35 @@ safe_id!(
     "recording name"
 );
 
+impl RecordingName {
+    /// The UTC start time the name carries, if it has the device's form:
+    /// `YYYYMMDDHHmmss` (conversation mode) or `PH` + `YYMMDDHHmmss` (call mode).
+    pub fn started_at(&self) -> Option<jiff::Timestamp> {
+        let digits = match self.0.strip_prefix("PH") {
+            Some(short) if short.len() == 12 => format!("20{short}"),
+            Some(_) => return None,
+            None => self.0.clone(),
+        };
+        if digits.len() != 14 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        jiff::civil::DateTime::strptime("%Y%m%d%H%M%S", &digits)
+            .ok()?
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .ok()
+            .map(|zoned| zoned.timestamp())
+    }
+
+    /// The date folder the device lists a recording of this name under: the UTC date of
+    /// its start.
+    pub fn date(&self) -> Option<RecordingDate> {
+        let at = self
+            .started_at()?
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        RecordingDate::new(at.strftime("%Y-%m-%d").to_string()).ok()
+    }
+}
+
 /// Identifies one recording on the device: its date folder and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RecordingId {
@@ -568,6 +597,27 @@ mod tests {
     fn recording_duration_estimates_size_at_32kbps() {
         assert_eq!(rec("d", "n", 25).estimated_bytes(), 100_000);
         assert_eq!(rec("d", "n", 1663).estimated_bytes(), 6_652_000);
+    }
+
+    #[test]
+    fn names_carry_their_start_in_utc() {
+        let name = |text: &str| RecordingName::new(text).unwrap();
+        assert_eq!(
+            name("20261207171015").started_at(),
+            Some("2026-12-07T17:10:15Z".parse().unwrap())
+        );
+        assert_eq!(
+            name("PH261207142707").started_at(),
+            Some("2026-12-07T14:27:07Z".parse().unwrap())
+        );
+        assert_eq!(
+            name("PH261207142707").date().unwrap().as_str(),
+            "2026-12-07"
+        );
+        for odd in ["PH2612", "notes", "20261399999999"] {
+            assert_eq!(name(odd).started_at(), None, "{odd}");
+            assert_eq!(name(odd).date(), None, "{odd}");
+        }
     }
 
     #[test]
