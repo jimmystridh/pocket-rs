@@ -1,6 +1,6 @@
 # Architecture
 
-How the two crates fit together, for anyone changing them. What the device does on the
+How the crates fit together, for anyone changing them. What the device does on the
 wire is in [protocol.md](protocol.md); why things are the way they are is in
 [decisions.md](decisions.md).
 
@@ -97,6 +97,17 @@ library part of the crate, so tests call `run` in-process.
 
 Every command that runs for a while selects on `Platform::interrupted()`, cleans up
 (restoring WiFi, removing `.part` files, releasing the lock) and exits 130.
+
+## The menu bar app
+
+`crates/pocket-voice-recorder-tray` (`pocket-tray`, macOS) reads the CLI's
+configuration through `pocket_voice_recorder_cli::configured`. A worker thread owns the
+`BleTransport` and runs `worker::check` on a timer: find, take the device lock, read the
+status and listing, `sync::download_each`, then optionally `cleanup`. Each change of its
+`Snapshot` is posted to the main queue, where `app::Ui` redraws the `tray-icon` menu and
+the battery drawn by `icon::render`. The worker, the menu text, the history (read from
+sidecars) and the icon are platform-independent and tested against the simulator; only
+`app.rs` is macOS code.
 
 ## Tests
 

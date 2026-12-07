@@ -6,6 +6,7 @@ mod docs;
 mod git;
 mod porting;
 mod secrets;
+mod tray;
 mod upstream;
 
 use std::path::PathBuf;
@@ -48,6 +49,12 @@ enum Task {
     },
     /// Search the working tree and history for this machine's session key and device address.
     Secrets,
+    /// Build the macOS menu bar app as `target/release/Pocket Tray.app`.
+    TrayApp {
+        /// Also copy it into this folder, e.g. ~/Applications.
+        #[arg(long, value_name = "DIR")]
+        install: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -62,6 +69,7 @@ fn main() -> Result<()> {
         Task::PortingCheck { offline } => porting::run(&root, offline),
         Task::Docs { check } => docs::run(&root, check),
         Task::Secrets => secrets::run(&root),
+        Task::TrayApp { install } => tray::run(&root, install),
     }
 }
 

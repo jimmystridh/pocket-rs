@@ -42,6 +42,12 @@ First release: a port of the device-facing parts of
 - Config at `$XDG_CONFIG_HOME/pocket-voice-recorder/config.toml`, with flag, environment
   and file precedence; `output.layout = "flat"` saves recordings without date folders.
 
+### Menu bar app (`pocket-voice-recorder-tray`, macOS)
+
+- `Pocket Tray`: a battery icon at the Pocket's level; downloads new recordings every 15
+  minutes, optionally deletes what has a verified copy, and lists battery, free space,
+  firmware and recent recordings. Built with `cargo xtask tray-app`. Not published.
+
 Differences from upstream are listed in [PORTING.md](PORTING.md#divergences).
 
 [Unreleased]: https://github.com/jimmystridh/pocket-rs/compare/v0.1.0...HEAD

@@ -1,7 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/pocket-voice-recorder", "crates/pocket-voice-recorder-cli", "xtask"]
-default-members = ["crates/pocket-voice-recorder", "crates/pocket-voice-recorder-cli"]
+members = [
+    "crates/pocket-voice-recorder",
+    "crates/pocket-voice-recorder-cli",
+    "crates/pocket-voice-recorder-tray",
+    "xtask",
+]
+default-members = [
+    "crates/pocket-voice-recorder",
+    "crates/pocket-voice-recorder-cli",
+    "crates/pocket-voice-recorder-tray",
+]
 
 [workspace.package]
 version = "0.1.0"

@@ -35,6 +35,7 @@ $ pocket download-all
 - [All commands](#all-commands)
 - [Configuration](#configuration)
 - [WiFi transfer](#wifi-transfer)
+- [Menu bar app (macOS)](#menu-bar-app-macos)
 - [Troubleshooting](#troubleshooting)
 - [The library](#the-library)
 - [What is not here](#what-is-not-here)
@@ -358,6 +359,32 @@ Caveats:
 
 How the transfer works on the wire is in
 [docs/protocol.md](docs/protocol.md#wifi-transfer-fast--decoded-on-firmware-18).
+
+## Menu bar app (macOS)
+
+`Pocket Tray` sits in the menu bar as a battery filled to the Pocket's level. Every 15
+minutes it looks for the device; when it is around, it reads the battery, free space and
+firmware, downloads every new recording into the configured folder, and, if you tick
+**Delete from the Pocket after download**, deletes what has a verified copy (the same
+rule as `delete --downloaded`). Click it for:
+
+- battery, free space, recordings on the device, firmware, and when it was last seen;
+- what it is doing, or how the last check went;
+- **Recent recordings**: the last ten downloads (click one to show it in Finder);
+- **Sync now**, **Open recordings folder**, and the delete-after switch.
+
+It uses the `pocket` configuration (run `pocket setup` first) and the same device lock,
+so it never interrupts a `pocket` command. Build and install it, then start it at login
+with a launch agent:
+
+```console
+$ cargo xtask tray-app --install ~/Applications
+$ open ~/Applications/"Pocket Tray.app"
+```
+
+macOS asks once for Bluetooth access. `POCKET_TRAY_INTERVAL` sets the wait between
+checks in minutes. Its choices and the device as last seen are kept in
+`$XDG_STATE_HOME/pocket-voice-recorder/tray.json`.
 
 ## Troubleshooting
 
