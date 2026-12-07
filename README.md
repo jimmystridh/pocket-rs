@@ -191,7 +191,13 @@ with the same duration. It lists what it will delete and asks first (`--yes` ski
 question), and lists again afterwards to confirm each deletion.
 
 `download-all`, `sync` and `wifi-transfer` take `--delete-after` to do the same once
-they finish. To delete one recording:
+they finish.
+
+If another tool takes recordings out of the folder (a transcription inbox that archives
+what it has processed, say), leave the sidecars: a verified `.mp3.json` whose `.mp3` has
+gone counts as downloaded, so the recording is not fetched again, and `list` shows it as
+`handed off`. It is never deleted from the device on the sidecar's word alone; run the
+sync with `--delete-after` so each recording is deleted while its copy is still there. To delete one recording:
 `pocket delete --date 2026-12-01 --timestamp 20261201093000`.
 
 ### After each download: `--exec`

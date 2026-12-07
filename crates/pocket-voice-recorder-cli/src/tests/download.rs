@@ -142,6 +142,25 @@ async fn download_all_into_a_flat_folder() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_copy_another_tool_took_is_not_downloaded_again_nor_deleted() {
+    let env = Env::with(two_recordings());
+    env.run(&["download-all"]).await.ok();
+    std::fs::remove_file(env.recording_path(DATE, NAME)).unwrap();
+    let run = env.run(&["download-all"]).await.ok();
+    assert!(run.out.contains("all already downloaded"), "{}", run.out);
+    let run = env.run(&["list", "--json"]).await.ok();
+    let local: Vec<_> = run.json()["recordings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["local"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(local, ["handed off", "verified"]);
+    env.run(&["delete", "--downloaded", "--yes"]).await.ok();
+    assert_eq!(env.pocket().recording_ids(), [format!("{DATE}/{NAME}")]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_layout_can_come_from_the_environment() {
     let mut env = Env::with(two_recordings());
     env.vars = env.vars.clone().with("POCKET_OUTPUT_LAYOUT", "flat");

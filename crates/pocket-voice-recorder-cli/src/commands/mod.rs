@@ -94,7 +94,11 @@ pub(crate) fn local_state(store: &Store, recording: &Recording) -> &'static str 
     if store.has_complete_copy(recording) {
         "verified"
     } else if !path.exists() {
-        "-"
+        if store.needs_download(&recording.id) {
+            "-"
+        } else {
+            "handed off"
+        }
     } else if store.needs_download(&recording.id) {
         "unverified"
     } else {

@@ -222,12 +222,18 @@ impl Store {
 }
 
 /// Whether `path` should be downloaded: it is missing, or its sidecar marks it unverified.
-/// A file without a sidecar (put there by hand or by another tool) counts as downloaded.
+///
+/// A file without a sidecar (put there by hand or by another tool) counts as downloaded,
+/// and so does a verified sidecar whose file has gone: another tool took the recording
+/// (a transcription inbox that archives what it processed, say), and downloading it again
+/// would hand it over twice. Such a sidecar never justifies deleting from the device:
+/// see [`has_complete_copy`].
 pub fn needs_download(path: &Path) -> bool {
+    let sidecar = Sidecar::read(path);
     if !path.exists() {
-        return true;
+        return !sidecar.is_some_and(|sidecar| sidecar.verified);
     }
-    Sidecar::read(path).is_some_and(|sidecar| !sidecar.verified)
+    sidecar.is_some_and(|sidecar| !sidecar.verified)
 }
 
 /// Whether `path` is a verified download of `listed`, the recording as the device lists
@@ -408,6 +414,14 @@ mod tests {
     }
 
     #[test]
+    fn an_unverified_copy_taken_by_another_tool_is_downloaded_again() {
+        let (_dir, store) = store();
+        let saved = store.save(&rec(30), b"audio", false, Via::Ble).unwrap();
+        fs::remove_file(&saved.path).unwrap();
+        assert!(store.needs_download(&rec(30).id));
+    }
+
+    #[test]
     fn a_missing_file_needs_downloading() {
         let (_dir, store) = store();
         assert!(store.needs_download(&rec(30).id));
@@ -505,12 +519,12 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_copy_that_is_gone_is_neither_complete_nor_downloaded() {
+    fn a_recorded_copy_that_is_gone_is_handed_off_but_never_complete() {
         let (_dir, store) = store();
         let saved = store.save(&rec(30), b"audio", true, Via::Ble).unwrap();
         fs::remove_file(&saved.path).unwrap();
-        assert!(!store.has_complete_copy(&rec(30)));
-        assert!(store.needs_download(&rec(30).id));
+        assert!(!store.has_complete_copy(&rec(30)), "never enough to delete");
+        assert!(!store.needs_download(&rec(30).id), "another tool took it");
     }
 
     #[test]
