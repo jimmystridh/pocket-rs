@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::worker::DeviceInfo;
+use pocket_voice_recorder::agent::DeviceInfo;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -61,7 +61,9 @@ mod tests {
                 free_mb: Some(1),
                 total_mb: Some(2),
                 firmware: Some("1.8.9".into()),
-                recordings: Some(0),
+                usb: Some(false),
+                mode: None,
+                state: None,
             }),
         };
         prefs.save(&path).unwrap();
@@ -71,5 +73,11 @@ mod tests {
         assert_eq!(Prefs::load(&path), Prefs::default());
         fs::write(&path, r#"{"delete_after": true}"#).unwrap();
         assert!(Prefs::load(&path).delete_after);
+        let before = r#"{"delete_after": true, "device": {"seen_at": "2026-12-07T17:00:00Z",
+            "battery": 64, "free_mb": 1, "total_mb": 2, "firmware": "1.8.9", "recordings": 3}}"#;
+        fs::write(&path, before).unwrap();
+        let read = Prefs::load(&path);
+        assert!(read.delete_after, "a file from the version before reads");
+        assert_eq!(read.device.unwrap().battery, Some(64));
     }
 }

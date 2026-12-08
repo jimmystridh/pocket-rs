@@ -1,5 +1,6 @@
-//! `pocket-tray`: a macOS menu bar app that downloads new recordings from the Pocket and
-//! shows its battery, free space and what came in.
+//! `pocket-tray`: a macOS menu bar app that keeps the Pocket connected, as its phone app
+//! does: it shows what the Pocket is doing, starts, pauses and stops recordings, and
+//! downloads each recording when it stops.
 
 #![allow(
     unreachable_pub,
@@ -17,10 +18,11 @@ mod history;
 mod icon;
 mod menu;
 mod prefs;
-mod worker;
 
 #[cfg(target_os = "macos")]
 mod app;
+#[cfg(target_os = "macos")]
+mod notify;
 
 use std::process::ExitCode;
 
@@ -45,6 +47,6 @@ fn run() -> ExitCode {
 
 #[cfg(not(target_os = "macos"))]
 fn run() -> ExitCode {
-    tracing::error!("pocket-tray runs on macOS only; use `pocket watch` elsewhere");
+    tracing::error!("pocket-tray runs on macOS only; use `pocket agent run` elsewhere");
     ExitCode::FAILURE
 }

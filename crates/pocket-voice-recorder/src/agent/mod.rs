@@ -335,6 +335,7 @@ pub enum AgentEvent {
 #[derive(Debug)]
 enum Control {
     SyncNow,
+    Refresh,
     Release,
     Reconnect,
     /// Let go until the sender is dropped.
@@ -442,6 +443,12 @@ impl<L: Link> AgentHandle<L> {
     /// Downloads what is not downloaded yet, now.
     pub fn sync_now(&self) {
         let _ = self.shared.control.send(Control::SyncNow);
+    }
+
+    /// Asks the device about itself again (battery, storage, the side switch, USB), after
+    /// a change made through [`pocket`](Self::pocket).
+    pub fn refresh(&self) {
+        let _ = self.shared.control.send(Control::Refresh);
     }
 
     /// Lets go of the device, so another app can connect, until [`reconnect`](Self::reconnect).
@@ -603,8 +610,8 @@ impl<T: Transport> Agent<T> {
             tokio::select! {
                 () = tokio::time::sleep(delay) => {}
                 control = self.control.recv() => match control {
-                    // Sync now and reconnect both mean: look for it now.
-                    Some(Control::Reconnect | Control::SyncNow) => {}
+                    // Sync now, refresh and reconnect all mean: look for it now.
+                    Some(Control::Reconnect | Control::SyncNow | Control::Refresh) => {}
                     Some(Control::Release) => {
                         released = true;
                         self.shared.update(|s| s.link = LinkStatus::Released);
@@ -747,6 +754,9 @@ impl<T: Transport> Agent<T> {
                 }
                 control = self.control.recv() => match control {
                     Some(Control::SyncNow) => session.start_sync(),
+                    Some(Control::Refresh) => {
+                        session.refresh(&monitor).await;
+                    }
                     Some(Control::Reconnect) => {}
                     Some(Control::Release) => break Ended::Released,
                     Some(Control::Lease(until)) => break Ended::Lease(until),

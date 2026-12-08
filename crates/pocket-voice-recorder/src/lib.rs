@@ -39,6 +39,7 @@
 //! The library never prints. Long-running operations report progress through callbacks
 //! and log through [`tracing`].
 
+#![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 

@@ -1,63 +1,82 @@
-//! The menu bar item, on the main thread, fed by a worker thread that checks the device.
+//! The menu bar item, on the main thread, fed by the agent on a tokio runtime.
 //!
-//! The worker owns the Bluetooth transport and a tokio runtime; each change it reports is
-//! posted to the main queue, where the menu and icon are redrawn. Menu clicks arrive on
-//! the main thread too.
+//! The agent keeps the Pocket connected as the vendor app does: it follows what the
+//! device reports, writes each recording to a live copy as it is made, downloads it when
+//! it stops, and serves `pocket` commands over its socket. Its status is posted to the
+//! main queue, where the menu and icon are redrawn. Menu clicks arrive there too; what
+//! they ask of the device runs on the runtime, through the agent's connection.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use dispatch2::DispatchQueue;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-use pocket_voice_recorder::ble::BleTransport;
+use objc2_app_kit::{
+    NSAppearanceCustomization as _, NSApplication, NSApplicationActivationPolicy, NSFont,
+};
+use objc2_foundation::{NSArray, NSString};
+use pocket_voice_recorder::agent::socket::{SocketTransport, serve};
+use pocket_voice_recorder::agent::{
+    Agent, AgentConfig, AgentEvent, AgentHandle, AgentStatus, DeviceInfo, LinkStatus,
+};
+use pocket_voice_recorder::ble::{BleLink, BleTransport};
+use pocket_voice_recorder::cleanup::delete_recordings;
+use pocket_voice_recorder::download::FetchOptions;
+use pocket_voice_recorder::sync::download_each;
+use pocket_voice_recorder::{Recording, Timing};
 use pocket_voice_recorder_cli::{Configured, Vars, configured};
-use tokio::sync::Notify;
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-use crate::history::Entry;
-use crate::icon::{self, Face};
-use crate::menu;
+use crate::history::{self, Entry};
+use crate::icon::{self, Face, Ink};
+use crate::menu::{self, Snapshot};
+use crate::notify::Notifier;
 use crate::prefs::Prefs;
-use crate::worker::{self, Device, Options, Outcome, Snapshot};
 
-/// The wait between checks, unless `POCKET_TRAY_INTERVAL` (minutes) says otherwise.
-const DEFAULT_INTERVAL: Duration = Duration::from_mins(15);
-/// How often the menu's "N min ago" is brought up to date between checks.
-const REFRESH: Duration = Duration::from_secs(60);
+/// How many recent recordings the menu lists.
+const HISTORY: usize = 10;
+/// How often the menu is redrawn without news: every second while recording, for the
+/// time, and every half minute otherwise, for "N min ago".
+const TICK_RECORDING: Duration = Duration::from_secs(1);
+const TICK_IDLE: Duration = Duration::from_secs(30);
+/// The least time between two redraws for news, so a download's progress does not flood
+/// the main thread.
+const SETTLE: Duration = Duration::from_millis(250);
+/// Between attempts to reach Bluetooth when it is off or not allowed.
+const BLUETOOTH_RETRY: Duration = Duration::from_secs(30);
+
+/// The dark menu bar's appearance.
+const DARK_AQUA: &str = "NSAppearanceNameDarkAqua";
+
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static AGENT: OnceLock<Running> = OnceLock::new();
+static PREFS: OnceLock<Mutex<(PathBuf, Prefs)>> = OnceLock::new();
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    static NOTIFIER: RefCell<Option<Notifier>> = const { RefCell::new(None) };
 }
 
-/// What the worker and the menu share.
-struct Shared {
-    trigger: Notify,
-    delete_after: AtomicBool,
-    prefs: Mutex<(PathBuf, Prefs)>,
+/// The agent, once started.
+struct Running {
+    handle: AgentHandle<BleLink>,
+    setup: Configured,
 }
 
-impl Shared {
-    fn save(&self, change: impl FnOnce(&mut Prefs)) {
-        let Ok(mut guard) = self.prefs.lock() else {
-            return;
-        };
-        let (path, prefs) = &mut *guard;
-        change(prefs);
-        if let Err(error) = prefs.save(path) {
-            tracing::warn!(%error, "could not save {}", path.display());
-        }
-    }
+/// News for the menu.
+enum Update {
+    Status(Box<AgentStatus>),
+    History(Vec<Entry>),
+    Problem(Option<String>),
 }
 
 pub fn run() -> ExitCode {
@@ -77,27 +96,36 @@ pub fn run() -> ExitCode {
             .map_or_else(|_| PathBuf::from("tray.json"), |lock| Prefs::path(&lock)),
     };
     let prefs = Prefs::load(&prefs_path);
-    let shared = Arc::new(Shared {
-        trigger: Notify::new(),
-        delete_after: AtomicBool::new(prefs.delete_after),
-        prefs: Mutex::new((prefs_path, prefs.clone())),
-    });
-    let mut snapshot = Snapshot {
-        device: prefs.device.clone(),
+    let _ = PREFS.set(Mutex::new((prefs_path, prefs.clone())));
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("pocket-agent")
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => RUNTIME.get_or_init(|| runtime),
+        Err(error) => {
+            tracing::error!(%error, "could not start the async runtime");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let folder = setup.as_ref().ok().map(|s| s.store.root().to_owned());
+    let history_root = folder.clone();
+    let snapshot = Snapshot {
+        remembered: prefs.device.clone(),
+        problem: setup.as_ref().err().map(|error| format!("{error:#}")),
         ..Snapshot::default()
     };
-    let folder = setup.as_ref().ok().map(|s| s.store.root().to_owned());
-    if let Some(root) = &folder {
-        snapshot.history = crate::history::recent(root, worker::HISTORY);
-    }
-    if let Err(error) = &setup {
-        snapshot.outcome = Some(Outcome::Failed(format!("{error:#}")));
-    }
 
     // The status item can only be made once the app is running.
-    let ui_shared = Arc::clone(&shared);
+    let delete_after = prefs.delete_after;
     DispatchQueue::main().exec_async(move || {
-        let ui = match Ui::new(&snapshot, folder, prefs.delete_after) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let ui = match Ui::new(mtm, snapshot, folder, delete_after) {
             Ok(ui) => ui,
             Err(error) => {
                 tracing::error!("{error:#}");
@@ -105,129 +133,338 @@ pub fn run() -> ExitCode {
             }
         };
         UI.with(|cell| *cell.borrow_mut() = Some(ui));
+        NOTIFIER.with(|cell| *cell.borrow_mut() = Some(Notifier::start()));
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            clicked(&event.id, &ui_shared);
+            clicked(&event.id);
         })));
     });
 
+    // Reading the folder can wait on the user allowing access to it (it is often in
+    // Documents), which must not hold up the menu bar item.
+    if let Some(root) = history_root {
+        runtime.spawn_blocking(move || post(Update::History(history::recent(&root, HISTORY))));
+    }
     if let Ok(setup) = setup {
-        let interval = vars
-            .get("POCKET_TRAY_INTERVAL")
-            .and_then(|m| m.parse::<f64>().ok())
-            .filter(|m| m.is_finite() && *m > 0.0)
-            .map_or(DEFAULT_INTERVAL, |m| Duration::from_secs_f64(m * 60.0));
-        let worker_shared = Arc::clone(&shared);
-        let started = std::thread::Builder::new()
-            .name("pocket-worker".into())
-            .spawn(move || work(&setup, interval, &worker_shared, prefs.device));
-        if let Err(error) = started {
-            tracing::error!(%error, "could not start the worker");
-            return ExitCode::FAILURE;
-        }
+        runtime.spawn(start(setup, delete_after));
     }
 
     app.run();
     ExitCode::SUCCESS
 }
 
-/// The worker thread: check, wait for the interval or a click on "Sync now", repeat.
-fn work(
-    setup: &Configured,
-    interval: Duration,
-    shared: &Shared,
-    device: Option<worker::DeviceInfo>,
-) {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            tracing::error!(%error, "could not start the async runtime");
-            return;
+/// Starts the agent and follows it.
+async fn start(setup: Configured, delete_after: bool) {
+    if SocketTransport::probe(&setup.agent_socket).await.is_some() {
+        post(Update::Problem(Some(
+            "another agent is running (`pocket agent run`); stop it, then reopen Pocket Tray"
+                .into(),
+        )));
+        return;
+    }
+    let transport = loop {
+        match BleTransport::new().await {
+            Ok(transport) => break transport,
+            Err(error) => {
+                post(Update::Problem(Some(format!("Bluetooth: {error}"))));
+                tokio::time::sleep(BLUETOOTH_RETRY).await;
+            }
         }
     };
-    let device_setup = Device {
-        address: setup.address.clone(),
-        key: setup.key.clone(),
-        store: setup.store.clone(),
-        lock_path: Some(setup.lock_path.clone()),
-    };
-    runtime.block_on(async {
-        let mut snapshot = Snapshot {
-            device,
-            history: crate::history::recent(setup.store.root(), worker::HISTORY),
-            ..Snapshot::default()
-        };
-        let mut transport = None;
-        loop {
-            if transport.is_none() {
-                match BleTransport::new().await {
-                    Ok(made) => transport = Some(made),
-                    Err(error) => {
-                        snapshot.outcome = Some(Outcome::Failed(format!("Bluetooth: {error}")));
-                        snapshot.checked_at = Some(Timestamp::now());
-                        post(&snapshot);
-                    }
-                }
-            }
-            if let Some(transport) = &transport {
-                let options = Options {
-                    delete_after: shared.delete_after.load(Ordering::Relaxed),
-                    ..Options::default()
-                };
-                worker::check(transport, &device_setup, &options, &mut snapshot, &mut post).await;
-                let seen = snapshot.device.clone();
-                shared.save(|prefs| prefs.device = seen);
-            }
-            wait(interval, shared, &snapshot).await;
+    post(Update::Problem(None));
+
+    let mut config = AgentConfig::new(
+        setup.address.clone(),
+        setup.key.clone(),
+        setup.store.clone(),
+        setup.live_dir.clone(),
+    );
+    config.delete_after = delete_after;
+    config.lock_path = Some(setup.lock_path.clone());
+    let (agent, handle) = Agent::new(transport, config);
+    tokio::spawn(agent.run());
+
+    let server = handle.clone();
+    let socket = setup.agent_socket.clone();
+    tokio::spawn(async move {
+        if let Err(error) = serve(server, &socket).await {
+            tracing::warn!(%error, "pocket commands cannot reach the agent");
         }
     });
+    tokio::spawn(follow_events(handle.clone(), setup.store.root().to_owned()));
+    let status = handle.clone();
+    let _ = AGENT.set(Running { handle, setup });
+    follow_status(&status).await;
 }
 
-/// Waits `interval`, or less if "Sync now" is clicked, redrawing every [`REFRESH`].
-async fn wait(interval: Duration, shared: &Shared, snapshot: &Snapshot) {
-    let deadline = tokio::time::Instant::now() + interval;
+/// Posts the agent's status as it changes, and on a tick for the clock.
+async fn follow_status(handle: &AgentHandle<BleLink>) {
+    let mut status = handle.status();
+    let mut remembered: Option<DeviceInfo> = None;
     loop {
-        let next = (tokio::time::Instant::now() + REFRESH).min(deadline);
+        let current = status.borrow_and_update().clone();
+        remember(current.device.as_ref(), &mut remembered);
+        let tick = if current.recording.is_some() {
+            TICK_RECORDING
+        } else {
+            TICK_IDLE
+        };
+        post(Update::Status(Box::new(current)));
+        tokio::time::sleep(SETTLE).await;
         tokio::select! {
-            () = shared.trigger.notified() => return,
-            () = tokio::time::sleep_until(next) => {}
+            changed = status.changed() => if changed.is_err() { return },
+            () = tokio::time::sleep(tick.saturating_sub(SETTLE)) => {}
         }
-        if tokio::time::Instant::now() >= deadline {
-            return;
-        }
-        post(snapshot);
     }
 }
 
-/// Redraws the menu with `snapshot`, on the main thread.
-fn post(snapshot: &Snapshot) {
-    let snapshot = snapshot.clone();
+/// Saves the device as seen, for the next start, when something other than the time
+/// it was seen changed.
+fn remember(device: Option<&DeviceInfo>, remembered: &mut Option<DeviceInfo>) {
+    let Some(device) = device else { return };
+    let same = remembered.as_ref().is_some_and(|before| {
+        DeviceInfo {
+            seen_at: device.seen_at,
+            ..before.clone()
+        } == *device
+    });
+    if same {
+        return;
+    }
+    *remembered = Some(device.clone());
+    save(|prefs| prefs.device = Some(device.clone()));
+}
+
+/// Tells the user what the agent did.
+async fn follow_events(handle: AgentHandle<BleLink>, root: PathBuf) {
+    use tokio::sync::broadcast::error::RecvError;
+    let mut events = handle.events();
+    loop {
+        match events.recv().await {
+            Ok(AgentEvent::Saved {
+                name,
+                path,
+                duration_s,
+                verified,
+            }) => {
+                saved(&name, &path, duration_s, verified);
+                post(Update::History(history::recent(&root, HISTORY)));
+            }
+            Ok(AgentEvent::Problem(problem)) => notify("Pocket", &problem, None),
+            Ok(AgentEvent::LowBattery(percent)) => notify(
+                "Pocket battery low",
+                &format!("{percent}% left. Charge it soon."),
+                None,
+            ),
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return,
+        }
+    }
+}
+
+fn saved(name: &str, path: &Path, duration_s: u32, verified: bool) {
+    let mut body = format!("{name}, {}", menu::clock(duration_s));
+    if !verified {
+        body.push_str(", not verified against the size the Pocket gave");
+    }
+    body.push_str(". Click to show it in Finder.");
+    notify("Recording saved", &body, Some(path));
+}
+
+/// Posts a notification, from any thread.
+fn notify(title: &str, body: &str, reveal: Option<&Path>) {
+    let (title, body, reveal) = (
+        title.to_owned(),
+        body.to_owned(),
+        reveal.map(Path::to_owned),
+    );
     DispatchQueue::main().exec_async(move || {
-        UI.with(|cell| {
-            if let Some(ui) = cell.borrow_mut().as_mut() {
-                ui.render(&snapshot);
+        NOTIFIER.with(|cell| {
+            if let Some(notifier) = cell.borrow_mut().as_mut() {
+                notifier.post(&title, &body, reveal.as_deref());
             }
         });
     });
 }
 
-fn clicked(id: &MenuId, shared: &Shared) {
+/// Redraws the menu with news, on the main thread.
+fn post(update: Update) {
+    DispatchQueue::main().exec_async(move || {
+        UI.with(|cell| {
+            if let Some(ui) = cell.borrow_mut().as_mut() {
+                ui.update(update);
+            }
+        });
+    });
+}
+
+fn save(change: impl FnOnce(&mut Prefs)) {
+    let Some(Ok(mut guard)) = PREFS.get().map(Mutex::lock) else {
+        return;
+    };
+    let (path, prefs) = &mut *guard;
+    change(prefs);
+    if let Err(error) = prefs.save(path) {
+        tracing::warn!(%error, "could not save {}", path.display());
+    }
+}
+
+/// What a click asks of the device, through the agent.
+#[derive(Debug, Clone)]
+enum DeviceAction {
+    Start,
+    Pause,
+    Resume,
+    Stop,
+    SetClock,
+    Usb(bool),
+    Download(Recording),
+    Delete(Recording),
+}
+
+impl DeviceAction {
+    fn failed(&self) -> String {
+        match self {
+            Self::Start => "Could not start recording".into(),
+            Self::Pause => "Could not pause".into(),
+            Self::Resume => "Could not resume".into(),
+            Self::Stop => "Could not stop recording".into(),
+            Self::SetClock => "Could not set the clock".into(),
+            Self::Usb(on) => format!(
+                "Could not switch USB storage {}",
+                if *on { "on" } else { "off" }
+            ),
+            Self::Download(recording) => format!("Could not download {}", recording.name()),
+            Self::Delete(recording) => format!("Could not delete {}", recording.name()),
+        }
+    }
+}
+
+fn act(action: DeviceAction) {
+    let (Some(running), Some(runtime)) = (AGENT.get(), RUNTIME.get()) else {
+        return;
+    };
+    runtime.spawn(async move {
+        if let Err(error) = perform(running, &action).await {
+            tracing::warn!(?action, "{error:#}");
+            notify(&action.failed(), &format!("{error:#}"), None);
+        }
+    });
+}
+
+async fn perform(running: &Running, action: &DeviceAction) -> Result<()> {
+    let (handle, setup) = (&running.handle, &running.setup);
+    match action {
+        DeviceAction::Download(recording) => {
+            let report = download_each(
+                &handle.transport(),
+                &setup.address,
+                &setup.key,
+                &setup.store,
+                std::slice::from_ref(recording),
+                &FetchOptions::default(),
+                |_| {},
+            )
+            .await?;
+            if let Some((_, error)) = report.failed.first() {
+                bail!("{error}");
+            }
+            for saved in &report.saved {
+                self::saved(
+                    recording.name().as_str(),
+                    &saved.path,
+                    saved.sidecar.duration_s,
+                    saved.sidecar.verified,
+                );
+            }
+            post(Update::History(history::recent(
+                setup.store.root(),
+                HISTORY,
+            )));
+            handle.sync_now();
+        }
+        DeviceAction::Delete(recording) => {
+            let report = delete_recordings(
+                &handle.transport(),
+                &setup.address,
+                &setup.key,
+                std::slice::from_ref(recording),
+                &Timing::default(),
+                |_, _| {},
+            )
+            .await?;
+            if report.deleted() == 0 {
+                bail!("the Pocket still lists it");
+            }
+            handle.sync_now();
+        }
+        _ => {
+            let pocket = handle
+                .pocket()
+                .await
+                .context("the Pocket is not connected")?;
+            let result = match action {
+                DeviceAction::Start => pocket.start_recording().await.map(drop),
+                DeviceAction::Pause => pocket.pause_recording().await,
+                DeviceAction::Resume => pocket.resume_recording().await,
+                DeviceAction::Stop => pocket.stop_recording().await.map(drop),
+                DeviceAction::SetClock => pocket.set_time(Timestamp::now()).await,
+                DeviceAction::Usb(on) => pocket.set_usb(*on).await.map(drop),
+                DeviceAction::Download(_) | DeviceAction::Delete(_) => Ok(()),
+            };
+            pocket.close().await;
+            result?;
+            if matches!(action, DeviceAction::SetClock | DeviceAction::Usb(_)) {
+                handle.refresh();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn clicked(id: &MenuId) {
+    let handle = AGENT.get().map(|running| &running.handle);
     UI.with(|cell| {
         let cell = cell.borrow();
         let Some(ui) = cell.as_ref() else { return };
-        if id == ui.sync_now.id() {
-            shared.trigger.notify_one();
+        let snapshot = &ui.snapshot;
+        if id == ui.primary.id() {
+            act(match snapshot.recording() {
+                Some(recording) if recording.paused => DeviceAction::Resume,
+                Some(_) => DeviceAction::Pause,
+                None => DeviceAction::Start,
+            });
+        } else if id == ui.stop.id() {
+            act(DeviceAction::Stop);
+        } else if id == ui.sync_now.id() {
+            if let Some(handle) = handle {
+                handle.sync_now();
+            }
+        } else if id == ui.set_clock.id() {
+            act(DeviceAction::SetClock);
+        } else if id == ui.usb.id() {
+            act(DeviceAction::Usb(ui.usb.is_checked()));
         } else if id == ui.delete_after.id() {
             let on = ui.delete_after.is_checked();
-            shared.delete_after.store(on, Ordering::Relaxed);
-            shared.save(|prefs| prefs.delete_after = on);
+            if let Some(handle) = handle {
+                handle.set_delete_after(on);
+            }
+            save(|prefs| prefs.delete_after = on);
+        } else if id == ui.connection.id() {
+            if let Some(handle) = handle {
+                if matches!(snapshot.status.link, LinkStatus::Released) {
+                    handle.reconnect();
+                } else {
+                    handle.release();
+                }
+            }
         } else if id == ui.open_folder.id() {
             if let Some(folder) = &ui.folder {
                 open(folder, false);
             }
         } else if id == ui.quit.id() {
+            if let Some(running) = AGENT.get() {
+                let _ = std::fs::remove_file(&running.setup.agent_socket);
+            }
             std::process::exit(0);
         } else if let Some((_, path)) = ui.history_items.iter().find(|(item, _)| item.id() == id) {
             match (path.exists(), &ui.folder) {
@@ -235,8 +472,17 @@ fn clicked(id: &MenuId, shared: &Shared) {
                 (false, Some(folder)) => open(folder, false),
                 (false, None) => {}
             }
+        } else if let Some(item) = ui.device_items.iter().find(|item| item.download.id() == id) {
+            act(DeviceAction::Download(item.recording.clone()));
+        } else if let Some(item) = ui.device_items.iter().find(|item| item.delete.id() == id) {
+            act(DeviceAction::Delete(item.recording.clone()));
         }
     });
+}
+
+/// Shows `path` in Finder.
+pub fn reveal(path: &Path) {
+    open(path, true);
 }
 
 /// Shows `path` in Finder (`reveal`) or opens it.
@@ -250,34 +496,69 @@ fn open(path: &Path, reveal: bool) {
     }
 }
 
+/// One recording in "Recordings on the Pocket".
+struct DeviceItem {
+    menu: Submenu,
+    download: MenuItem,
+    delete: MenuItem,
+    recording: Recording,
+    downloaded: bool,
+}
+
 struct Ui {
+    mtm: MainThreadMarker,
     tray: TrayIcon,
-    face: Face,
+    menu: Menu,
+    snapshot: Snapshot,
+    face: Option<(Face, Ink)>,
+    title: Option<String>,
     folder: Option<PathBuf>,
     tz: TimeZone,
     headline: MenuItem,
-    storage: MenuItem,
+    recording_name: MenuItem,
+    recording_live: MenuItem,
+    recording_shown: bool,
+    battery: MenuItem,
     details: MenuItem,
     seen: MenuItem,
-    status: MenuItem,
+    activity: MenuItem,
+    primary: MenuItem,
+    stop: MenuItem,
     history: Submenu,
     history_items: Vec<(MenuItem, PathBuf)>,
+    on_device: Submenu,
+    device_items: Vec<DeviceItem>,
     sync_now: MenuItem,
+    set_clock: MenuItem,
+    usb: CheckMenuItem,
     open_folder: MenuItem,
     delete_after: CheckMenuItem,
+    connection: MenuItem,
     quit: MenuItem,
 }
 
 impl Ui {
-    fn new(snapshot: &Snapshot, folder: Option<PathBuf>, delete_after: bool) -> Result<Self> {
+    fn new(
+        mtm: MainThreadMarker,
+        snapshot: Snapshot,
+        folder: Option<PathBuf>,
+        delete_after: bool,
+    ) -> Result<Self> {
         let info = |text: &str| MenuItem::new(text, false, None);
         let headline = info("");
-        let storage = info("");
+        let recording_name = info("");
+        let recording_live = info("");
+        let battery = info("");
         let details = info("");
         let seen = info("");
-        let status = info("");
+        let activity = info("");
+        let primary = MenuItem::new("Start recording", false, None);
+        let stop = MenuItem::new("Stop recording", false, None);
         let history = Submenu::new("Recent recordings", true);
-        let sync_now = MenuItem::new("Sync now", folder.is_some(), None);
+        let on_device = Submenu::new("Recordings on the Pocket", false);
+        let sync_now = MenuItem::new("Sync now", false, None);
+        let set_clock = MenuItem::new("Set the Pocket's clock now", false, None);
+        let usb = CheckMenuItem::new("USB storage", false, false, None);
         let open_folder = MenuItem::new("Open recordings folder", folder.is_some(), None);
         let delete_after = CheckMenuItem::new(
             "Delete from the Pocket after download",
@@ -285,78 +566,202 @@ impl Ui {
             delete_after,
             None,
         );
+        let connection = MenuItem::new("Disconnect", false, None);
         let quit = MenuItem::new("Quit Pocket Tray", true, None);
         let menu = Menu::new();
-        let items: [&dyn IsMenuItem; 13] = [
+        let items: [&dyn IsMenuItem; 21] = [
             &headline,
-            &storage,
+            &battery,
             &details,
             &seen,
             &PredefinedMenuItem::separator(),
-            &status,
-            &history,
+            &primary,
+            &stop,
             &PredefinedMenuItem::separator(),
+            &activity,
+            &history,
+            &on_device,
             &sync_now,
-            &open_folder,
+            &PredefinedMenuItem::separator(),
+            &set_clock,
+            &usb,
             &delete_after,
+            &PredefinedMenuItem::separator(),
+            &open_folder,
+            &connection,
             &PredefinedMenuItem::separator(),
             &quit,
         ];
         menu.append_items(&items)
             .context("could not build the menu")?;
-        let face = menu::face(snapshot);
         let tray = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_icon_templated(icon_for(face)?)
-            .with_tooltip(menu::tooltip(snapshot, Timestamp::now()))
+            .with_menu(Box::new(menu.clone()))
+            .with_icon_templated(icon_for(menu::face(&snapshot), Ink::Dark)?)
             .build()
             .context("could not add the menu bar item")?;
+        // The recording's time should not jiggle as its digits change.
+        if let Some(button) = tray.ns_status_item().and_then(|item| item.button(mtm)) {
+            let font =
+                NSFont::monospacedDigitSystemFontOfSize_weight(NSFont::systemFontSize(), 0.0);
+            button.setFont(Some(&font));
+        }
         let mut ui = Self {
+            mtm,
             tray,
-            face,
+            menu,
+            snapshot: Snapshot::default(),
+            face: None,
+            title: None,
             folder,
             tz: TimeZone::system(),
             headline,
-            storage,
+            recording_name,
+            recording_live,
+            recording_shown: false,
+            battery,
             details,
             seen,
-            status,
+            activity,
+            primary,
+            stop,
             history,
             history_items: Vec::new(),
+            on_device,
+            device_items: Vec::new(),
             sync_now,
+            set_clock,
+            usb,
             open_folder,
             delete_after,
+            connection,
             quit,
         };
-        ui.render(snapshot);
+        ui.snapshot = snapshot;
+        ui.render();
         Ok(ui)
     }
 
-    fn render(&mut self, snapshot: &Snapshot) {
+    fn update(&mut self, update: Update) {
+        match update {
+            Update::Status(status) => self.snapshot.status = *status,
+            Update::History(history) => self.snapshot.history = history,
+            Update::Problem(problem) => self.snapshot.problem = problem,
+        }
+        self.render();
+    }
+
+    /// The menu bar's appearance, which a coloured icon's card must suit.
+    fn ink(&self) -> Ink {
+        let Some(button) = self
+            .tray
+            .ns_status_item()
+            .and_then(|item| item.button(self.mtm))
+        else {
+            return Ink::Dark;
+        };
+        // The names' values are their own names, as AppKit defines them.
+        let names = NSArray::from_retained_slice(&[
+            NSString::from_str("NSAppearanceNameAqua"),
+            NSString::from_str(DARK_AQUA),
+        ]);
+        let best = button
+            .effectiveAppearance()
+            .bestMatchFromAppearancesWithNames(&names);
+        if best.is_some_and(|name| name.to_string() == DARK_AQUA) {
+            Ink::Light
+        } else {
+            Ink::Dark
+        }
+    }
+
+    fn render(&mut self) {
         let now = Timestamp::now();
-        let face = menu::face(snapshot);
-        if face != self.face {
-            match icon_for(face).and_then(|icon| Ok(self.tray.set_icon_templated(Some(icon))?)) {
-                Ok(()) => self.face = face,
+        let snapshot = self.snapshot.clone();
+        let face = menu::face(&snapshot);
+        let ink = if face.is_template() {
+            Ink::Dark
+        } else {
+            self.ink()
+        };
+        if self.face != Some((face, ink)) {
+            let drawn = icon_for(face, ink).and_then(|icon| {
+                if face.is_template() {
+                    self.tray.set_icon_templated(Some(icon))?;
+                } else {
+                    self.tray.set_icon(Some(icon))?;
+                }
+                Ok(())
+            });
+            match drawn {
+                Ok(()) => self.face = Some((face, ink)),
                 Err(error) => tracing::warn!("could not update the icon: {error:#}"),
             }
         }
-        let _ = self.tray.set_tooltip(Some(menu::tooltip(snapshot, now)));
-        self.headline.set_text(menu::headline(snapshot));
-        let device = snapshot.device.as_ref();
-        self.storage.set_text(
-            device
-                .and_then(menu::storage)
-                .unwrap_or_else(|| "Free space: unknown".into()),
-        );
+        let title = menu::title(&snapshot, now);
+        if title != self.title {
+            self.tray.set_title(title.as_deref());
+            self.title = title;
+        }
+        let _ = self.tray.set_tooltip(Some(menu::tooltip(&snapshot, now)));
+
+        self.headline.set_text(menu::headline(&snapshot, now));
+        self.render_recording(&snapshot);
+        let device = snapshot.device();
+        self.battery
+            .set_text(device.map_or_else(|| "Battery unknown".into(), menu::battery_and_storage));
         self.details
             .set_text(device.and_then(menu::details).unwrap_or_default());
-        self.seen
-            .set_text(device.map_or_else(|| "Never seen".into(), |info| menu::seen(info, now)));
-        self.status.set_text(menu::status(snapshot, now));
+        self.seen.set_text(menu::seen(&snapshot, now));
+        self.activity.set_text(menu::activity(&snapshot, now));
+
+        let enabled = menu::enabled(&snapshot);
+        let (primary, primary_on) = match snapshot.recording() {
+            Some(recording) if recording.paused => ("Resume recording", enabled.resume),
+            Some(_) => ("Pause recording", enabled.pause),
+            None => ("Start recording", enabled.start),
+        };
+        self.primary.set_text(primary);
+        self.primary.set_enabled(primary_on);
+        self.stop.set_enabled(enabled.stop);
         self.sync_now
-            .set_enabled(self.folder.is_some() && snapshot.activity == worker::Activity::Idle);
+            .set_enabled(enabled.sync && self.folder.is_some());
+        self.set_clock.set_enabled(enabled.clock);
+        self.usb.set_enabled(enabled.usb);
+        self.usb.set_checked(menu::usb_on(&snapshot));
+        if AGENT.get().is_some() {
+            self.delete_after.set_checked(snapshot.status.delete_after);
+        }
+        let released = matches!(snapshot.status.link, LinkStatus::Released);
+        self.connection.set_text(if released {
+            "Reconnect"
+        } else {
+            "Disconnect, so the phone app can connect"
+        });
+        self.connection
+            .set_enabled(AGENT.get().is_some() && snapshot.problem.is_none());
         self.render_history(&snapshot.history, now);
+        self.render_on_device(&snapshot, enabled.on_device, now);
+    }
+
+    /// Shows the recording's lines under the headline while there is one.
+    fn render_recording(&mut self, snapshot: &Snapshot) {
+        match menu::recording_lines(snapshot) {
+            Some((name, live)) => {
+                self.recording_name.set_text(name);
+                self.recording_live.set_text(live);
+                if !self.recording_shown {
+                    let _ = self.menu.insert(&self.recording_name, 1);
+                    let _ = self.menu.insert(&self.recording_live, 2);
+                    self.recording_shown = true;
+                }
+            }
+            None if self.recording_shown => {
+                let _ = self.menu.remove(&self.recording_name);
+                let _ = self.menu.remove(&self.recording_live);
+                self.recording_shown = false;
+            }
+            None => {}
+        }
     }
 
     fn render_history(&mut self, entries: &[Entry], now: Timestamp) {
@@ -372,9 +777,7 @@ impl Ui {
             }
             return;
         }
-        for (item, _) in self.history_items.drain(..) {
-            let _ = self.history.remove(&item);
-        }
+        self.history_items.clear();
         while self.history.remove_at(0).is_some() {}
         if entries.is_empty() {
             let _ = self.history.append(&MenuItem::new("None yet", false, None));
@@ -386,9 +789,54 @@ impl Ui {
             self.history_items.push((item, entry.path.clone()));
         }
     }
+
+    fn render_on_device(&mut self, snapshot: &Snapshot, enabled: bool, now: Timestamp) {
+        self.on_device.set_enabled(enabled);
+        let listed = snapshot.status.on_device.as_deref().unwrap_or_default();
+        let unchanged = listed.len() == self.device_items.len()
+            && listed.iter().zip(&self.device_items).all(|(listed, item)| {
+                listed.recording.id == item.recording.id && listed.downloaded == item.downloaded
+            });
+        if unchanged && !self.on_device.items().is_empty() {
+            for (listed, item) in listed.iter().zip(&self.device_items) {
+                item.menu
+                    .set_text(menu::on_device_line(listed, now, &self.tz));
+            }
+            return;
+        }
+        self.device_items.clear();
+        while self.on_device.remove_at(0).is_some() {}
+        if listed.is_empty() {
+            let _ = self.on_device.append(&MenuItem::new("None", false, None));
+            return;
+        }
+        for listed in listed.iter().rev() {
+            let menu = Submenu::new(menu::on_device_line(listed, now, &self.tz), true);
+            let download = MenuItem::new(
+                if listed.downloaded {
+                    "Download again"
+                } else {
+                    "Download"
+                },
+                true,
+                None,
+            );
+            let delete = MenuItem::new("Delete from the Pocket", true, None);
+            let _ = menu.append_items(&[&download, &delete]);
+            let _ = self.on_device.append(&menu);
+            self.device_items.push(DeviceItem {
+                menu,
+                download,
+                delete,
+                recording: listed.recording.clone(),
+                downloaded: listed.downloaded,
+            });
+        }
+        self.device_items.reverse();
+    }
 }
 
-fn icon_for(face: Face) -> Result<Icon> {
-    Icon::from_rgba_with_scale(icon::render(face), icon::WIDTH, icon::HEIGHT, 2.0)
+fn icon_for(face: Face, ink: Ink) -> Result<Icon> {
+    Icon::from_rgba_with_scale(icon::render(face, ink), icon::WIDTH, icon::HEIGHT, 2.0)
         .context("could not draw the icon")
 }

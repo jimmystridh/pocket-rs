@@ -50,7 +50,9 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = "1.29.3"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# The library and the command line forbid it outright; the menu bar app allows it only
+# where Apple's frameworks need it.
+unsafe_code = "deny"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }

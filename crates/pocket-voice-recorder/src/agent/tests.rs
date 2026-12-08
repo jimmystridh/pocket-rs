@@ -292,6 +292,23 @@ async fn clients_share_the_connection_with_the_key_checked_by_the_agent() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_change_made_through_it_shows_once_refreshed() {
+    let sim = SimulatedPocket::new();
+    let mut agent = start(&sim, |_| {});
+    agent.synced().await;
+    let pocket = agent.handle.pocket().await.unwrap();
+    pocket.set_usb(true).await.unwrap();
+    pocket.close().await;
+    agent.handle.refresh();
+    let status = agent
+        .until("USB on", |s| {
+            s.device.as_ref().and_then(|d| d.usb) == Some(true)
+        })
+        .await;
+    assert!(connected(&status));
+}
+
+#[tokio::test(start_paused = true)]
 async fn it_lets_go_when_asked_and_comes_back() {
     let sim = SimulatedPocket::new();
     let mut agent = start(&sim, |_| {});

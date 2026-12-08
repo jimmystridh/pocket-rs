@@ -1,5 +1,6 @@
 //! Repository maintenance tasks. Run with `cargo xtask <task>`.
 
+#![forbid(unsafe_code)]
 #![allow(clippy::print_stdout)]
 
 mod docs;

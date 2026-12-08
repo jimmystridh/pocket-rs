@@ -1,104 +1,280 @@
-//! The words in the menu, from a [`Snapshot`].
+//! The words in the menu and what it lets you do, from a [`Snapshot`].
 
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _};
+use pocket_voice_recorder::Mode;
+use pocket_voice_recorder::agent::{
+    AgentStatus, DeviceInfo, LinkStatus, OnDevice, RecordingStatus, Work,
+};
 
-use crate::history::Entry;
-use crate::icon::Face;
-use crate::worker::{Activity, DeviceInfo, Outcome, Snapshot};
+use crate::history::{self, Entry};
+use crate::icon::{Face, Look};
 
-/// The icon for what is known.
-pub fn face(snapshot: &Snapshot) -> Face {
-    snapshot
-        .device
-        .as_ref()
-        .and_then(|d| d.battery)
-        .map_or(Face::Unknown, Face::Level)
+/// Everything the menu shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// What the agent knows.
+    pub status: AgentStatus,
+    /// The device as last seen in an earlier run, until the agent sees it.
+    pub remembered: Option<DeviceInfo>,
+    /// What came in recently.
+    pub history: Vec<Entry>,
+    /// Why the agent is not running, if it is not.
+    pub problem: Option<String>,
 }
 
-/// The menu's first line.
-pub fn headline(snapshot: &Snapshot) -> String {
-    match snapshot.device.as_ref().and_then(|d| d.battery) {
-        Some(percent) => format!("Pocket: battery {percent}%"),
-        None => "Pocket: not seen yet".into(),
+impl Snapshot {
+    /// The device as last seen, in this run or before.
+    pub fn device(&self) -> Option<&DeviceInfo> {
+        self.status.device.as_ref().or(self.remembered.as_ref())
+    }
+
+    pub fn connected(&self) -> bool {
+        matches!(self.status.link, LinkStatus::Connected { .. })
+    }
+
+    /// The recording under way, while connected.
+    pub fn recording(&self) -> Option<&RecordingStatus> {
+        self.status.recording.as_ref()
     }
 }
 
-/// Free space, e.g. `58.2 GB free of 59.6 GB`.
-pub fn storage(info: &DeviceInfo) -> Option<String> {
-    let (free, total) = (info.free_mb?, info.total_mb?);
-    Some(format!("{} free of {}", size(free), size(total)))
+/// The icon for what is known.
+pub fn face(snapshot: &Snapshot) -> Face {
+    let level = snapshot.device().and_then(|d| d.battery);
+    let look = match snapshot.recording() {
+        Some(recording) if recording.paused => Look::Paused,
+        Some(_) => Look::Recording,
+        None if snapshot.connected() => Look::Idle,
+        None => Look::Offline,
+    };
+    Face { level, look }
 }
 
-/// What is on the device and its firmware.
-pub fn details(info: &DeviceInfo) -> Option<String> {
+/// The text beside the icon: the recording's time.
+pub fn title(snapshot: &Snapshot, now: Timestamp) -> Option<String> {
+    let recording = snapshot.recording()?;
+    let time = clock(recording.elapsed_at(now));
+    Some(if recording.paused {
+        format!("\u{275a}\u{275a} {time}")
+    } else {
+        time
+    })
+}
+
+/// The menu's first line.
+pub fn headline(snapshot: &Snapshot, now: Timestamp) -> String {
+    if let Some(problem) = &snapshot.problem {
+        return format!("Pocket: {}", shorten(problem, 60));
+    }
+    if let Some(recording) = snapshot.recording() {
+        let time = clock(recording.elapsed_at(now));
+        return if recording.paused {
+            format!("Paused at {time}")
+        } else {
+            format!("Recording {time}")
+        };
+    }
+    match &snapshot.status.link {
+        LinkStatus::Starting | LinkStatus::Connecting => "Pocket: connecting...".into(),
+        LinkStatus::Connected { .. } => "Pocket: connected".into(),
+        LinkStatus::Searching { .. } => "Pocket: not in range".into(),
+        LinkStatus::Released => "Pocket: disconnected, the phone app can connect".into(),
+        LinkStatus::KeyRefused => "Pocket: the session key was refused".into(),
+        LinkStatus::Busy { holder } => format!("Pocket: in use by {}", shorten(holder, 40)),
+        other => format!("Pocket: {other:?}"),
+    }
+}
+
+/// The recording under way: its name and mode, and its live copy.
+pub fn recording_lines(snapshot: &Snapshot) -> Option<(String, String)> {
+    let recording = snapshot.recording()?;
+    let mode = match snapshot.device().and_then(|d| d.mode.as_ref()) {
+        Some(Mode::Call) => ", call",
+        Some(Mode::Conversation) => ", conversation",
+        _ => "",
+    };
+    let name = format!("{}{mode}", recording.name);
+    let mut live = match recording.live_bytes {
+        0 => "Live copy: nothing yet".to_owned(),
+        bytes => format!("Live copy: {}", size_bytes(bytes)),
+    };
+    if recording.partial {
+        live.push_str(", from partway through");
+    }
+    Some((name, live))
+}
+
+/// Battery and free space, e.g. `Battery 82%, 58.2 GB free of 59.6 GB`.
+pub fn battery_and_storage(device: &DeviceInfo) -> String {
+    let battery = device
+        .battery
+        .map_or_else(|| "Battery unknown".to_owned(), |b| format!("Battery {b}%"));
+    match (device.free_mb, device.total_mb) {
+        (Some(free), Some(total)) => {
+            format!("{battery}, {} free of {}", size_mb(free), size_mb(total))
+        }
+        _ => battery,
+    }
+}
+
+/// The side switch, USB and firmware.
+pub fn details(device: &DeviceInfo) -> Option<String> {
     let parts: Vec<String> = [
-        info.recordings.map(|n| match n {
-            1 => "1 recording on the device".to_owned(),
-            n => format!("{n} recordings on the device"),
-        }),
-        info.firmware.as_ref().map(|f| format!("firmware {f}")),
+        device.mode.as_ref().map(|m| format!("{m} mode")),
+        device
+            .usb
+            .map(|on| format!("USB storage {}", if on { "on" } else { "off" })),
+        device.firmware.as_ref().map(|f| format!("firmware {f}")),
     ]
     .into_iter()
     .flatten()
     .collect();
-    (!parts.is_empty()).then(|| parts.join(", "))
+    if parts.is_empty() {
+        return None;
+    }
+    let mut line = parts.join(", ");
+    line[..1].make_ascii_uppercase();
+    Some(line)
 }
 
-/// When the device was last around.
-pub fn seen(info: &DeviceInfo, now: Timestamp) -> String {
-    format!("Last seen {}", ago(info.seen_at, now))
+/// How long it has been connected, or when it was last around.
+pub fn seen(snapshot: &Snapshot, now: Timestamp) -> String {
+    match (&snapshot.status.link, snapshot.device()) {
+        (LinkStatus::Connected { since }, _) => format!("Connected for {}", duration(*since, now)),
+        (LinkStatus::Searching { next_try_at }, device) => {
+            let wait = next_try_at.duration_since(now).as_secs().max(0);
+            let seen = device.map_or_else(
+                || "never seen".to_owned(),
+                |d| format!("last seen {}", ago(d.seen_at, now)),
+            );
+            format!("Looking again in {wait}s, {seen}")
+        }
+        (_, Some(device)) => format!("Last seen {}", ago(device.seen_at, now)),
+        (_, None) => "Never seen".into(),
+    }
 }
 
-/// What is happening, or how the last check went.
-pub fn status(snapshot: &Snapshot, now: Timestamp) -> String {
-    match snapshot.activity {
-        Activity::Looking => return "Looking for the Pocket...".into(),
-        Activity::Reading => return "Reading the Pocket...".into(),
-        Activity::Downloading { index, total } => {
-            return format!("Downloading {index} of {total}...");
+/// What the agent is doing, or how the last sync went.
+pub fn activity(snapshot: &Snapshot, now: Timestamp) -> String {
+    match &snapshot.status.work {
+        Work::Listing => return "Reading the Pocket...".into(),
+        Work::Downloading {
+            index,
+            total,
+            received,
+            size,
+            ..
+        } => {
+            let progress = match size {
+                Some(size) if *size > 0 => format!(", {}%", received * 100 / size),
+                _ => String::new(),
+            };
+            return format!("Downloading {index} of {total}{progress}...");
         }
-        Activity::Deleting => return "Deleting downloaded recordings from the Pocket...".into(),
-        Activity::Idle => {}
+        Work::Deleting => return "Deleting downloaded recordings from the Pocket...".into(),
+        _ => {}
     }
-    let checked = snapshot
-        .checked_at
-        .map(|at| format!(" (checked {})", ago(at, now)))
-        .unwrap_or_default();
-    match &snapshot.outcome {
-        None => "Not checked yet".into(),
-        Some(Outcome::Absent) => format!("Not in range{checked}"),
-        Some(Outcome::Busy(holder)) => format!("Skipped: in use by {holder}"),
-        Some(Outcome::Failed(why)) => format!("Failed: {}", shorten(why, 70)),
-        Some(Outcome::Synced {
-            saved,
-            failed,
-            deleted,
-        }) => {
-            let mut parts = Vec::new();
-            match saved {
-                0 if *failed == 0 => parts.push("Up to date".to_owned()),
-                0 => {}
-                1 => parts.push("Downloaded 1 recording".to_owned()),
-                n => parts.push(format!("Downloaded {n} recordings")),
-            }
-            if *failed > 0 {
-                parts.push(format!("{failed} failed"));
-            }
-            if *deleted > 0 {
-                parts.push(format!("{deleted} deleted from the Pocket"));
-            }
-            format!("{}{checked}", parts.join(", "))
-        }
+    let Some(sync) = &snapshot.status.last_sync else {
+        return "Not synced yet".into();
+    };
+    let when = format!(" ({})", ago(sync.at, now));
+    if let Some(error) = &sync.error {
+        return format!("Sync failed: {}{when}", shorten(error, 60));
     }
+    let mut parts = Vec::new();
+    match sync.saved {
+        0 if sync.failed == 0 => parts.push("Up to date".to_owned()),
+        0 => {}
+        1 => parts.push("Downloaded 1 recording".to_owned()),
+        n => parts.push(format!("Downloaded {n} recordings")),
+    }
+    if sync.failed > 0 {
+        parts.push(format!("{} failed", sync.failed));
+    }
+    if sync.deleted > 0 {
+        parts.push(format!("{} deleted from the Pocket", sync.deleted));
+    }
+    format!("{}{when}", parts.join(", "))
+}
+
+/// The tooltip.
+pub fn tooltip(snapshot: &Snapshot, now: Timestamp) -> String {
+    format!("{}\n{}", headline(snapshot, now), activity(snapshot, now))
+}
+
+/// One recording on the device, e.g. `Today 18:10, 0:58 (downloaded)`.
+pub fn on_device_line(item: &OnDevice, now: Timestamp, tz: &TimeZone) -> String {
+    let recording = &item.recording;
+    let at = history::recorded_at(recording.name().as_str());
+    let when = at.map_or_else(|| recording.name().to_string(), |at| when(at, now, tz));
+    let mut line = format!("{when}, {}", clock(recording.duration_s));
+    if item.downloaded {
+        line.push_str(" (downloaded)");
+    }
+    line
 }
 
 /// One line of the history, e.g. `Today 18:10, 0:58`.
 pub fn history_line(entry: &Entry, now: Timestamp, tz: &TimeZone) -> String {
-    let when = entry
-        .recorded_at
-        .unwrap_or(entry.downloaded_at)
-        .to_zoned_datetime(tz.clone());
+    let at = entry.recorded_at.unwrap_or(entry.downloaded_at);
+    format!("{}, {}", when(at, now, tz), clock(entry.duration_s))
+}
+
+/// What can be done now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag per menu item, each enabled or not"
+)]
+pub struct Enabled {
+    pub start: bool,
+    pub pause: bool,
+    pub resume: bool,
+    pub stop: bool,
+    pub sync: bool,
+    pub clock: bool,
+    pub usb: bool,
+    pub on_device: bool,
+}
+
+pub fn enabled(snapshot: &Snapshot) -> Enabled {
+    if !snapshot.connected() {
+        return Enabled::default();
+    }
+    let recording = snapshot.recording();
+    let paused = recording.is_some_and(|r| r.paused);
+    let idle_work = snapshot.status.work == Work::Idle;
+    Enabled {
+        start: recording.is_none(),
+        pause: recording.is_some() && !paused,
+        resume: paused,
+        stop: recording.is_some(),
+        sync: idle_work && recording.is_none(),
+        clock: recording.is_none(),
+        usb: recording.is_none(),
+        on_device: snapshot.status.on_device.is_some(),
+    }
+}
+
+/// Whether USB mass storage is on, as last reported.
+pub fn usb_on(snapshot: &Snapshot) -> bool {
+    snapshot.device().and_then(|d| d.usb) == Some(true)
+}
+
+/// Seconds as m:ss, or h:mm:ss from an hour.
+pub fn clock(seconds: u32) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// `Today 18:10`, `Yesterday 09:00`, `Thursday 09:00`, `20 Nov 09:00`.
+fn when(at: Timestamp, now: Timestamp, tz: &TimeZone) -> String {
+    let when = at.to_zoned_datetime(tz.clone());
     let today = now.to_zoned_datetime(tz.clone()).date();
     let day = if when.date() == today {
         "Today".to_owned()
@@ -109,20 +285,34 @@ pub fn history_line(entry: &Entry, now: Timestamp, tz: &TimeZone) -> String {
     } else {
         when.strftime("%-d %b").to_string()
     };
-    let (m, s) = (entry.duration_s / 60, entry.duration_s % 60);
-    format!("{day} {}, {m}:{s:02}", when.strftime("%H:%M"))
+    format!("{day} {}", when.strftime("%H:%M"))
 }
 
-/// The tooltip.
-pub fn tooltip(snapshot: &Snapshot, now: Timestamp) -> String {
-    format!("{}\n{}", headline(snapshot), status(snapshot, now))
-}
-
-fn size(mb: u64) -> String {
+fn size_mb(mb: u64) -> String {
     if mb >= 1024 {
         format!("{:.1} GB", mb as f64 / 1024.0)
     } else {
         format!("{mb} MB")
+    }
+}
+
+fn size_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+/// `12 min`, `3 h 5 min`, `2 days`.
+fn duration(since: Timestamp, now: Timestamp) -> String {
+    let seconds = now.duration_since(since).as_secs().max(0);
+    match seconds {
+        0..60 => "less than a minute".into(),
+        60..3600 => format!("{} min", seconds / 60),
+        3600..86_400 => format!("{} h {} min", seconds / 3600, seconds / 60 % 60),
+        86_400..172_800 => "1 day".into(),
+        _ => format!("{} days", seconds / 86_400),
     }
 }
 
@@ -152,100 +342,212 @@ fn shorten(text: &str, max: usize) -> String {
 mod tests {
     use std::path::PathBuf;
 
+    use pocket_voice_recorder::agent::SyncSummary;
+    use pocket_voice_recorder::{Recording, RecordingId};
+
     use super::*;
 
     fn at(text: &str) -> Timestamp {
         text.parse().unwrap()
     }
 
-    fn info() -> DeviceInfo {
+    fn device() -> DeviceInfo {
         DeviceInfo {
             seen_at: at("2026-12-07T17:00:00Z"),
             battery: Some(82),
             free_mb: Some(59_600),
             total_mb: Some(61_032),
             firmware: Some("1.8.9".into()),
-            recordings: Some(3),
+            usb: Some(false),
+            mode: Some(Mode::Call),
+            state: None,
+        }
+    }
+
+    fn connected() -> Snapshot {
+        let mut snapshot = Snapshot::default();
+        snapshot.status.link = LinkStatus::Connected {
+            since: at("2026-12-07T17:00:00Z"),
+        };
+        snapshot.status.device = Some(device());
+        snapshot
+    }
+
+    fn recording(paused: bool) -> RecordingStatus {
+        RecordingStatus {
+            name: "PH261207174500".into(),
+            paused,
+            elapsed_s: 75,
+            as_of: at("2026-12-07T17:46:15Z"),
+            live_bytes: 3 * 1024 * 1024 / 2,
+            live_path: None,
+            partial: false,
         }
     }
 
     #[test]
-    fn the_headline_and_icon_follow_the_battery() {
+    fn the_icon_follows_the_link_the_recording_and_the_battery() {
         let mut snapshot = Snapshot::default();
-        assert_eq!(headline(&snapshot), "Pocket: not seen yet");
-        assert_eq!(face(&snapshot), Face::Unknown);
-        snapshot.device = Some(info());
-        assert_eq!(headline(&snapshot), "Pocket: battery 82%");
-        assert_eq!(face(&snapshot), Face::Level(82));
+        assert_eq!(
+            face(&snapshot),
+            Face {
+                level: None,
+                look: Look::Offline
+            }
+        );
+        snapshot.remembered = Some(device());
+        assert_eq!(face(&snapshot).level, Some(82), "remembered from before");
+        let mut snapshot = connected();
+        assert_eq!(face(&snapshot).look, Look::Idle);
+        snapshot.status.recording = Some(recording(false));
+        assert_eq!(face(&snapshot).look, Look::Recording);
+        snapshot.status.recording = Some(recording(true));
+        assert_eq!(face(&snapshot).look, Look::Paused);
+    }
+
+    #[test]
+    fn the_title_is_the_recordings_time() {
+        let now = at("2026-12-07T17:47:00Z");
+        let mut snapshot = connected();
+        assert_eq!(title(&snapshot, now), None);
+        snapshot.status.recording = Some(recording(false));
+        assert_eq!(title(&snapshot, now).unwrap(), "2:00");
+        assert_eq!(headline(&snapshot, now), "Recording 2:00");
+        snapshot.status.recording = Some(recording(true));
+        assert_eq!(title(&snapshot, now).unwrap(), "\u{275a}\u{275a} 1:15");
+        assert_eq!(headline(&snapshot, now), "Paused at 1:15");
+        let (name, live) = recording_lines(&snapshot).unwrap();
+        assert_eq!(name, "PH261207174500, call");
+        assert_eq!(live, "Live copy: 1.5 MB");
+    }
+
+    #[test]
+    fn headlines_say_where_the_link_is() {
+        let now = at("2026-12-07T18:00:00Z");
+        let mut snapshot = Snapshot::default();
+        let cases = [
+            (LinkStatus::Starting, "Pocket: connecting..."),
+            (
+                LinkStatus::Searching {
+                    next_try_at: at("2026-12-07T18:00:25Z"),
+                },
+                "Pocket: not in range",
+            ),
+            (
+                LinkStatus::Released,
+                "Pocket: disconnected, the phone app can connect",
+            ),
+            (
+                LinkStatus::KeyRefused,
+                "Pocket: the session key was refused",
+            ),
+            (
+                LinkStatus::Busy {
+                    holder: "pid 7 (download-all)".into(),
+                },
+                "Pocket: in use by pid 7 (download-all)",
+            ),
+        ];
+        for (link, expected) in cases {
+            snapshot.status.link = link;
+            assert_eq!(headline(&snapshot, now), expected);
+        }
+        snapshot.status.link = LinkStatus::Searching {
+            next_try_at: at("2026-12-07T18:00:25Z"),
+        };
+        snapshot.remembered = Some(device());
+        assert_eq!(
+            seen(&snapshot, now),
+            "Looking again in 25s, last seen 1 h ago"
+        );
+        snapshot.problem = Some("no device configured; run `pocket setup`".into());
+        assert_eq!(
+            headline(&snapshot, now),
+            "Pocket: no device configured; run `pocket setup`"
+        );
+        assert_eq!(
+            seen(&connected(), at("2026-12-07T18:05:00Z")),
+            "Connected for 1 h 5 min"
+        );
     }
 
     #[test]
     fn device_lines() {
-        assert_eq!(storage(&info()).unwrap(), "58.2 GB free of 59.6 GB");
         assert_eq!(
-            details(&info()).unwrap(),
-            "3 recordings on the device, firmware 1.8.9"
+            battery_and_storage(&device()),
+            "Battery 82%, 58.2 GB free of 59.6 GB"
         );
-        let small = DeviceInfo {
-            free_mb: Some(900),
-            total_mb: Some(1000),
-            recordings: Some(1),
+        assert_eq!(
+            details(&device()).unwrap(),
+            "Call mode, USB storage off, firmware 1.8.9"
+        );
+        let bare = DeviceInfo {
+            battery: None,
+            free_mb: None,
             firmware: None,
-            ..info()
+            usb: None,
+            mode: None,
+            ..device()
         };
-        assert_eq!(storage(&small).unwrap(), "900 MB free of 1000 MB");
-        assert_eq!(details(&small).unwrap(), "1 recording on the device");
-        assert_eq!(
-            seen(&info(), at("2026-12-07T17:12:30Z")),
-            "Last seen 12 min ago"
-        );
+        assert_eq!(battery_and_storage(&bare), "Battery unknown");
+        assert_eq!(details(&bare), None);
     }
 
     #[test]
-    fn status_lines() {
+    fn activity_lines() {
         let now = at("2026-12-07T18:00:00Z");
-        let mut snapshot = Snapshot {
-            checked_at: Some(at("2026-12-07T17:55:00Z")),
-            ..Snapshot::default()
+        let mut snapshot = connected();
+        assert_eq!(activity(&snapshot, now), "Not synced yet");
+        let summary = |saved, failed, deleted, error: Option<&str>| SyncSummary {
+            at: at("2026-12-07T17:55:00Z"),
+            saved,
+            failed,
+            deleted,
+            error: error.map(Into::into),
         };
-        assert_eq!(status(&snapshot, now), "Not checked yet");
         let cases = [
-            (Outcome::Absent, "Not in range (checked 5 min ago)"),
+            (summary(0, 0, 0, None), "Up to date (5 min ago)"),
             (
-                Outcome::Synced {
-                    saved: 0,
-                    failed: 0,
-                    deleted: 0,
-                },
-                "Up to date (checked 5 min ago)",
+                summary(2, 1, 2, None),
+                "Downloaded 2 recordings, 1 failed, 2 deleted from the Pocket (5 min ago)",
             ),
             (
-                Outcome::Synced {
-                    saved: 2,
-                    failed: 1,
-                    deleted: 2,
-                },
-                "Downloaded 2 recordings, 1 failed, 2 deleted from the Pocket (checked 5 min ago)",
-            ),
-            (
-                Outcome::Busy("pid 7 (download-all)".into()),
-                "Skipped: in use by pid 7 (download-all)",
-            ),
-            (
-                Outcome::Failed("line one\nline two".into()),
-                "Failed: line one",
+                summary(0, 0, 0, Some("line one\nline two")),
+                "Sync failed: line one (5 min ago)",
             ),
         ];
-        for (outcome, expected) in cases {
-            snapshot.outcome = Some(outcome);
-            assert_eq!(status(&snapshot, now), expected);
+        for (sync, expected) in cases {
+            snapshot.status.last_sync = Some(sync);
+            assert_eq!(activity(&snapshot, now), expected);
         }
-        snapshot.activity = Activity::Downloading { index: 2, total: 5 };
-        assert_eq!(status(&snapshot, now), "Downloading 2 of 5...");
+        snapshot.status.work = Work::Downloading {
+            index: 2,
+            total: 5,
+            name: "x".into(),
+            received: 50,
+            size: Some(200),
+        };
+        assert_eq!(activity(&snapshot, now), "Downloading 2 of 5, 25%...");
     }
 
     #[test]
-    fn history_lines_name_the_day_in_local_time() {
+    fn what_can_be_done_follows_the_state() {
+        assert_eq!(enabled(&Snapshot::default()), Enabled::default());
+        let mut snapshot = connected();
+        let idle = enabled(&snapshot);
+        assert!(idle.start && idle.sync && idle.clock && idle.usb);
+        assert!(!idle.pause && !idle.resume && !idle.stop && !idle.on_device);
+        snapshot.status.recording = Some(recording(false));
+        let running = enabled(&snapshot);
+        assert!(running.pause && running.stop);
+        assert!(!running.start && !running.resume && !running.usb && !running.sync);
+        snapshot.status.recording = Some(recording(true));
+        let paused = enabled(&snapshot);
+        assert!(paused.resume && paused.stop && !paused.pause);
+    }
+
+    #[test]
+    fn lines_name_the_day_in_local_time() {
         let tz = TimeZone::fixed(jiff::tz::offset(1));
         let now = at("2026-12-07T20:00:00Z");
         let entry = |recorded: &str, seconds| Entry {
@@ -270,6 +572,17 @@ mod tests {
         assert_eq!(
             history_line(&entry("2026-11-20T08:00:00Z", 1), now, &tz),
             "20 Nov 09:00, 0:01"
+        );
+        let item = OnDevice {
+            recording: Recording::new(
+                RecordingId::parse("2026-12-07", "PH261207171015").unwrap(),
+                3725,
+            ),
+            downloaded: true,
+        };
+        assert_eq!(
+            on_device_line(&item, now, &tz),
+            "Today 18:10, 1:02:05 (downloaded)"
         );
     }
 

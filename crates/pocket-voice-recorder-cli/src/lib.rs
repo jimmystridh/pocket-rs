@@ -5,6 +5,7 @@
 //! against a simulated device and so `cargo xtask docs` can render the reference from
 //! [`command`].
 
+#![forbid(unsafe_code)]
 #![allow(
     unreachable_pub,
     reason = "the modules are private to the binary; `pub` marks what other modules use"
@@ -69,6 +70,10 @@ pub struct Configured {
     pub store: Store,
     /// The device lock `pocket` commands take.
     pub lock_path: PathBuf,
+    /// Where an agent writes live copies.
+    pub live_dir: PathBuf,
+    /// Where an agent listens for `pocket` commands.
+    pub agent_socket: PathBuf,
 }
 
 /// Reads the configuration as `pocket` would without flags: `POCKET_CONFIG` or the
@@ -86,6 +91,8 @@ pub fn configured(vars: &Vars) -> Result<Configured> {
         key: settings.require_key()?,
         store: Store::new(settings.output_dir(None, vars)).with_layout(settings.output_layout),
         lock_path: vars.lock_path()?,
+        live_dir: vars.live_dir()?,
+        agent_socket: vars.agent_socket()?,
         config_path,
     })
 }
