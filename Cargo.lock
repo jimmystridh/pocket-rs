@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-voice-recorder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "btleplug",
  "futures",
@@ -1486,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-voice-recorder-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-voice-recorder-tray"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "block2",

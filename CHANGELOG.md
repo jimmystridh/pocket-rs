@@ -6,6 +6,8 @@ All notable changes to both crates. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 Recording control and an always-connected agent, from the protocol findings in
 [shahcolate/pocket-libre#51](https://github.com/shahcolate/pocket-libre/pull/51) and
 the vendor app traces behind it.
@@ -86,5 +88,6 @@ First release: a port of the device-facing parts of
 
 Differences from upstream are listed in [PORTING.md](PORTING.md#divergences).
 
-[Unreleased]: https://github.com/jimmystridh/pocket-rs/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jimmystridh/pocket-rs/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jimmystridh/pocket-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jimmystridh/pocket-rs/releases/tag/v0.1.0
