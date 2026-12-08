@@ -431,14 +431,16 @@ turns amber and the time stops; out of reach, the drawing fades. Click it for:
 - **Set the Pocket's clock now**, **USB storage**, and **Delete from the Pocket after
   download** (the same rule as `delete --downloaded`);
 - **Open recordings folder**, and **Disconnect, so the phone app can connect** (then
-  **Reconnect**).
+  **Reconnect**);
+- **Open at login**, which adds it to System Settings › General › Login Items (macOS 13
+  or later).
 
 It notifies when a recording is saved (click to show it in Finder), when something goes
 wrong, and when the battery falls below 15% and 5%.
 
 It uses the `pocket` configuration (run `pocket setup` first). While it runs, `pocket`
 commands go through it, so the two never fight over the device. Build and install it,
-then start it at login with a launch agent:
+open it, then tick **Open at login** in its menu:
 
 ```console
 $ cargo xtask tray-app --install ~/Applications

@@ -38,7 +38,8 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::history::{self, Entry};
 use crate::icon::{self, Face, Ink};
-use crate::menu::{self, Snapshot};
+use crate::login;
+use crate::menu::{self, LoginItem, Snapshot};
 use crate::notify::Notifier;
 use crate::prefs::Prefs;
 
@@ -421,6 +422,13 @@ async fn perform(running: &Running, action: &DeviceAction) -> Result<()> {
     Ok(())
 }
 
+fn show_login_item(item: &CheckMenuItem, state: LoginItem) {
+    let (text, clickable, checked) = menu::login_item(state);
+    item.set_text(text);
+    item.set_enabled(clickable);
+    item.set_checked(checked);
+}
+
 fn clicked(id: &MenuId) {
     let handle = AGENT.get().map(|running| &running.handle);
     UI.with(|cell| {
@@ -449,6 +457,9 @@ fn clicked(id: &MenuId) {
                 handle.set_delete_after(on);
             }
             save(|prefs| prefs.delete_after = on);
+        } else if id == ui.open_at_login.id() {
+            let wanted = !matches!(login::state(), LoginItem::On | LoginItem::NeedsApproval);
+            show_login_item(&ui.open_at_login, login::set(wanted));
         } else if id == ui.connection.id() {
             if let Some(handle) = handle {
                 if matches!(snapshot.status.link, LinkStatus::Released) {
@@ -533,6 +544,7 @@ struct Ui {
     usb: CheckMenuItem,
     open_folder: MenuItem,
     delete_after: CheckMenuItem,
+    open_at_login: CheckMenuItem,
     connection: MenuItem,
     quit: MenuItem,
 }
@@ -566,10 +578,11 @@ impl Ui {
             delete_after,
             None,
         );
+        let open_at_login = CheckMenuItem::new("Open at login", false, false, None);
         let connection = MenuItem::new("Disconnect", false, None);
         let quit = MenuItem::new("Quit Pocket Tray", true, None);
         let menu = Menu::new();
-        let items: [&dyn IsMenuItem; 21] = [
+        let items: [&dyn IsMenuItem; 22] = [
             &headline,
             &battery,
             &details,
@@ -590,6 +603,7 @@ impl Ui {
             &open_folder,
             &connection,
             &PredefinedMenuItem::separator(),
+            &open_at_login,
             &quit,
         ];
         menu.append_items(&items)
@@ -633,6 +647,7 @@ impl Ui {
             usb,
             open_folder,
             delete_after,
+            open_at_login,
             connection,
             quit,
         };
@@ -731,6 +746,7 @@ impl Ui {
         if AGENT.get().is_some() {
             self.delete_after.set_checked(snapshot.status.delete_after);
         }
+        show_login_item(&self.open_at_login, login::state());
         let released = matches!(snapshot.status.link, LinkStatus::Released);
         self.connection.set_text(if released {
             "Reconnect"

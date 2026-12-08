@@ -262,6 +262,27 @@ pub fn usb_on(snapshot: &Snapshot) -> bool {
     snapshot.device().and_then(|d| d.usb) == Some(true)
 }
 
+/// Whether the app opens at login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginItem {
+    /// Not an app bundle, or a macOS before 13.
+    Unavailable,
+    Off,
+    On,
+    /// Asked for, but waiting for the user to allow it in System Settings.
+    NeedsApproval,
+}
+
+/// The "Open at login" item: its text, whether it can be clicked, and its check.
+pub fn login_item(state: LoginItem) -> (&'static str, bool, bool) {
+    match state {
+        LoginItem::Unavailable => ("Open at login (needs the app bundle)", false, false),
+        LoginItem::Off => ("Open at login", true, false),
+        LoginItem::On => ("Open at login", true, true),
+        LoginItem::NeedsApproval => ("Open at login (allow it in System Settings)", true, true),
+    }
+}
+
 /// Seconds as m:ss, or h:mm:ss from an hour.
 pub fn clock(seconds: u32) -> String {
     let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -594,5 +615,15 @@ mod tests {
         assert_eq!(ago(at("2026-12-06T17:00:00Z"), now), "1 day ago");
         assert_eq!(ago(at("2026-12-01T18:00:00Z"), now), "6 days ago");
         assert_eq!(ago(at("2026-12-08T18:00:00Z"), now), "just now");
+    }
+
+    #[test]
+    fn open_at_login_is_checked_once_asked_for_and_says_when_it_waits_for_approval() {
+        assert_eq!(login_item(LoginItem::Off), ("Open at login", true, false));
+        assert_eq!(login_item(LoginItem::On), ("Open at login", true, true));
+        let (text, clickable, checked) = login_item(LoginItem::NeedsApproval);
+        assert!(text.contains("System Settings") && clickable && checked);
+        let (_, clickable, checked) = login_item(LoginItem::Unavailable);
+        assert!(!clickable && !checked);
     }
 }

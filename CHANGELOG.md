@@ -6,6 +6,11 @@ All notable changes to both crates. The format follows
 
 ## [Unreleased]
 
+### Menu bar app (`pocket-voice-recorder-tray`, macOS)
+
+- **Open at login**: adds the app to the Login Items in System Settings (macOS 13 or
+  later).
+
 ## [0.2.0] - 2026-12-08
 
 Recording control and an always-connected agent, from the protocol findings in

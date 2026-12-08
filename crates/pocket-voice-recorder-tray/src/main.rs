@@ -22,6 +22,8 @@ mod prefs;
 #[cfg(target_os = "macos")]
 mod app;
 #[cfg(target_os = "macos")]
+mod login;
+#[cfg(target_os = "macos")]
 mod notify;
 
 use std::process::ExitCode;
