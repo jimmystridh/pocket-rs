@@ -95,6 +95,12 @@ impl Vars {
         Ok(self.lock_path()?.with_file_name("agent.sock"))
     }
 
+    /// Where an agent writes the live copy of a recording under way: `live/` beside the
+    /// device lock.
+    pub fn live_dir(&self) -> Result<PathBuf> {
+        Ok(self.lock_path()?.with_file_name("live"))
+    }
+
     /// `$XDG_STATE_HOME/pocket-voice-recorder/device.lock` (`%LOCALAPPDATA%` on Windows).
     pub fn lock_path(&self) -> Result<PathBuf> {
         Ok(self

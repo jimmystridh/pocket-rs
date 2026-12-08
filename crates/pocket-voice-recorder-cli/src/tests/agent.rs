@@ -171,4 +171,10 @@ async fn agent_run_downloads_and_reports_until_interrupted() {
         "deleted once saved"
     );
     assert!(!env.pocket().is_connected(), "let go when stopped");
+    assert!(!env.socket().exists(), "its socket goes with it");
+    assert!(
+        !run.out.contains("battery"),
+        "answers are not news: {}",
+        run.out
+    );
 }

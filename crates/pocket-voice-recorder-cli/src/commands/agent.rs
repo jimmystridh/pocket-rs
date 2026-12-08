@@ -9,7 +9,9 @@ use pocket_voice_recorder::agent::{
 };
 use serde_json::json;
 
-use super::record::{clock, event_json};
+use pocket_voice_recorder::{DeviceEvent, Mode};
+
+use super::record::{clock, describe, event_json};
 use crate::cli::{AgentCommand, AgentRunArgs};
 use crate::ui::{Style, bytes};
 use crate::{Ctx, Platform, Ui};
@@ -30,7 +32,7 @@ async fn serve<P: Platform>(ctx: &mut Ctx<'_, P>, args: &AgentRunArgs) -> Result
     }
     let (address, key) = ctx.device()?;
     let lock_path = ctx.lock_path()?;
-    let live_dir = lock_path.with_file_name("live");
+    let live_dir = ctx.vars.live_dir()?;
     let store = ctx.store(args.output_dir.as_deref());
     let mut config = AgentConfig::new(address.clone(), key, store, live_dir);
     config.delete_after = args.delete_after;
@@ -50,8 +52,10 @@ async fn serve<P: Platform>(ctx: &mut Ctx<'_, P>, args: &AgentRunArgs) -> Result
     let mut status = handle.status();
 
     #[cfg(unix)]
+    let socket_path = ctx.vars.agent_socket()?;
+    #[cfg(unix)]
     let socket = {
-        let path = ctx.vars.agent_socket()?;
+        let path = socket_path.clone();
         let handle = handle.clone();
         tokio::spawn(
             async move { pocket_voice_recorder::agent::socket::serve(handle, &path).await },
@@ -62,12 +66,13 @@ async fn serve<P: Platform>(ctx: &mut Ctx<'_, P>, args: &AgentRunArgs) -> Result
     let interrupted = ctx.platform.interrupted();
     tokio::pin!(running, interrupted);
     let mut shown = status.borrow().link.clone();
+    let mut switch = None;
     let stopped = loop {
         tokio::select! {
             () = &mut running => break false,
             () = &mut interrupted => break true,
             event = events.recv() => match event {
-                Ok(event) => show_event(&ui, &event),
+                Ok(event) => show_event(&ui, &event, &mut switch),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break false,
             },
@@ -91,6 +96,7 @@ async fn serve<P: Platform>(ctx: &mut Ctx<'_, P>, args: &AgentRunArgs) -> Result
             }
         } else {
             socket.abort();
+            let _ = std::fs::remove_file(&socket_path);
         }
     }
     if stopped {
@@ -120,15 +126,19 @@ fn show_link(ui: &Ui, link: &LinkStatus) {
     ui.emit_line(&json!({ "event": "link", "link": link }));
 }
 
-fn show_event(ui: &Ui, event: &AgentEvent) {
+/// Prints what the agent tells, leaving out the device's answers to its questions
+/// (battery, state), which `pocket agent status` shows, and the side switch unless it
+/// moved.
+fn show_event(ui: &Ui, event: &AgentEvent, switch: &mut Option<Mode>) {
     let (text, value) = match event {
-        AgentEvent::Device(device) => (
-            event_json(device)["event"]
-                .as_str()
-                .unwrap_or("device")
-                .replace('_', " "),
-            event_json(device),
-        ),
+        AgentEvent::Device(DeviceEvent::Battery(_) | DeviceEvent::State(_)) => return,
+        AgentEvent::Device(DeviceEvent::Mode(mode)) if switch.as_ref() == Some(mode) => return,
+        AgentEvent::Device(device) => {
+            if let DeviceEvent::Mode(mode) = device {
+                *switch = Some(mode.clone());
+            }
+            (describe(device), event_json(device))
+        }
         AgentEvent::Saved {
             name,
             path,

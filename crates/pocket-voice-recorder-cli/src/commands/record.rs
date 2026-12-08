@@ -342,7 +342,7 @@ pub(crate) fn clock(seconds: u32) -> String {
     }
 }
 
-fn describe(event: &DeviceEvent) -> String {
+pub(crate) fn describe(event: &DeviceEvent) -> String {
     match event {
         DeviceEvent::Mode(mode) => format!("side switch: {}", mode_label(mode)),
         DeviceEvent::RecordingStarted { name } => format!("recording started: {name}"),
