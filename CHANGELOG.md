@@ -6,6 +6,42 @@ All notable changes to both crates. The format follows
 
 ## [Unreleased]
 
+Recording control and an always-connected agent, from the protocol findings in
+[shahcolate/pocket-libre#51](https://github.com/shahcolate/pocket-libre/pull/51) and
+the vendor app traces behind it.
+
+### Library (`pocket-voice-recorder`)
+
+- `Pocket::start_recording`, `pause_recording`, `resume_recording`, `stop_recording`
+  and `mode` (the side switch: `Mode::Conversation`, `Mode::Call`).
+- `Pocket::events`: what the device reports (`DeviceEvent`), including a recording
+  already under way when the connection came up (`MCU&RT`).
+- `Pocket::live_audio`: a recording as it streams, byte for byte the file it becomes.
+- `agent`: keeps the device connected, shares the connection with other clients
+  (in-process through `HubTransport`, and on Unix through a socket with
+  `SocketTransport`), writes live copies, downloads each recording as it stops,
+  reconnects with back-off, sets a drifted clock, and reports `AgentStatus` and
+  `AgentEvent`.
+- **Breaking:** `DeviceState` is `#[non_exhaustive]` and gains `Paused`; downloads and
+  WiFi transfers return `Error::WrongState` while a recording is under way; new
+  `Command` and `Message` variants.
+
+### Command line (`pocket-voice-recorder-cli`)
+
+- `pocket record start|pause|resume|stop|listen`, `pocket events`, and
+  `pocket agent run|status|sync|release|reconnect`.
+- `status` shows the side switch and the recording under way.
+- While an agent runs, commands go through it; those that need the radio ask it to
+  step aside.
+
+### Menu bar app (`pocket-voice-recorder-tray`, macOS)
+
+- Runs the agent instead of checking every 15 minutes (`POCKET_TRAY_INTERVAL` is gone):
+  a red LED and the time while recording, amber when paused, faded out of reach.
+- Start, pause, resume and stop recordings; download or delete each recording on the
+  Pocket; set its clock; switch USB storage; disconnect for the phone app.
+- Notifications for saved recordings, problems and a low battery.
+
 ## [0.1.0] - 2026-12-07
 
 First release: a port of the device-facing parts of

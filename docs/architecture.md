@@ -5,14 +5,17 @@ wire is in [protocol.md](protocol.md); why things are the way they are is in
 [decisions.md](decisions.md).
 
 ```text
-pocket (CLI)          commands/*  ── Ctx (config, lock, connect) ── Ui, Prompter, Platform
+pocket (CLI)          commands/*  ── Ctx (config, lock, connect, Route) ── Ui, Prompter, Platform
+Pocket Tray (macOS)   app ── agent::Agent, AgentHandle ── menu, icon, notify
                           │
 pocket-voice-recorder     ▼
+  agent            Agent ── hub::Hub (one link, VirtualLinks) ── socket (Unix clients)
   workflows        download::fetch  sync  cleanup  watch  pair  wifi::WifiSession  repair
                           │            │       │                     │
   state                   │          store::Store (folder + sidecars)  wifi::host::HostWifi
                           ▼                                          wifi::receive (TCP)
-  session          Connection ──(session key)──▶ Pocket  ── BleTransfer, Listing
+  session          Connection ──(session key)──▶ Pocket  ── BleTransfer, Listing,
+                                                           events, live_audio, recording control
                           │
   protocol         Command (APP&…)   Message (MCU&…)   uuids, audio and WiFi constants
                           │
@@ -43,7 +46,9 @@ authenticate. The session keeps every reply with its arrival time, and each comm
 waits for its reply from a `Mark` taken before it was sent, so a reply that arrives
 early is never missed and a late one from an earlier command is never mistaken for it.
 `Listing` assembles the paged `MCU&F`/`MCU&LIST` replies and knows when a listing is
-complete. `BleTransfer` receives a recording's audio notifications, removes firmware
+complete. `recording` adds what the phone app does with a recording: start, pause,
+resume and stop it, `events` (each `DeviceEvent` the device reports, read from the same
+reply log), and `live_audio`, the audio notifications that no download is consuming. `BleTransfer` receives a recording's audio notifications, removes firmware
 1.8.9's duplicated block tails (`BlockDeduper`) and reports progress.
 
 **Workflows** hold upstream's safety rules, each over fresh connections:
@@ -69,6 +74,19 @@ complete. `BleTransfer` receives a recording's audio notifications, removes firm
 - `lock::DeviceLock` is an advisory file lock, so two processes never fight over the one
   connection the device allows.
 
+**`agent`** keeps one connection open, as the phone app does. `hub::Hub` owns the real
+link and hands out `VirtualLink`s through `HubTransport`, which is a `Transport` like any
+other, so `fetch`, `download_each` and `cleanup` run over the shared connection
+unchanged. The hub answers the session key itself (the device sees it once), replays
+`MCU&RT` to a client that joins during a recording, and makes writes take turns: a
+client holds the device from its first write until it disconnects. `Agent::run` finds
+and connects (holding the `DeviceLock` only while it works the device), follows events,
+writes the live copy (`live::LiveCopy`), syncs after each recording, and reconnects with
+`Retry`'s back-off; `AgentHandle` reads its `AgentStatus`, subscribes to `AgentEvent`s
+and steers it. On Unix, `socket::serve` shares it with other processes over a Unix
+socket, framed as a link (connect, writes, replies, audio) plus requests; on the other
+side `SocketTransport` is again a `Transport`.
+
 Workflows report through event callbacks (`FetchEvent`, `SyncEvent`, …) and log through
 `tracing`; nothing in the library prints. Errors are one `Error` enum with variants a
 caller can act on (`KeyRejected`, `DeviceNotFound`, `Locked`, `NoReply`, …).
@@ -92,6 +110,10 @@ library part of the crate, so tests call `run` in-process.
   `Prompter`; tests script the answers.
 - `commands/` has one module per group of commands. Each takes a `Ctx` (settings, the
   store, the lock, connecting) and returns an `Exit`.
+- `route.rs` picks the way to the device: when an agent answers on its socket, `Ctx`
+  connects through it (`Route::Agent`) and takes no lock; otherwise it uses the
+  platform's Bluetooth (`Route::Direct`). Commands that need the radio itself call
+  `Ctx::step_aside`, which holds a lease that keeps the agent away until they exit.
 - `hook.rs` runs `--exec` after each saved recording, one at a time in a background
   task.
 
@@ -101,13 +123,17 @@ Every command that runs for a while selects on `Platform::interrupted()`, cleans
 ## The menu bar app
 
 `crates/pocket-voice-recorder-tray` (`pocket-tray`, macOS) reads the CLI's
-configuration through `pocket_voice_recorder_cli::configured`. A worker thread owns the
-`BleTransport` and runs `worker::check` on a timer: find, take the device lock, read the
-status and listing, `sync::download_each`, then optionally `cleanup`. Each change of its
-`Snapshot` is posted to the main queue, where `app::Ui` redraws the `tray-icon` menu and
-the device drawn by `icon::render`. The worker, the menu text, the history (read from
-sidecars) and the icon are platform-independent and tested against the simulator; only
-`app.rs` is macOS code.
+configuration through `pocket_voice_recorder_cli::configured`, then runs the library's
+`Agent` on a tokio runtime and serves its socket, so `pocket` commands go through it.
+A task posts each `AgentStatus` to the main queue (every second while recording, for
+the time beside the icon), where `app::Ui` redraws the `tray-icon` menu and the device
+drawn by `icon::render`: a template image when idle or out of reach, coloured (with the
+card drawn to suit the menu bar's appearance) while recording or paused. Menu clicks run
+on the runtime through `AgentHandle::pocket` and the hub's transport. `notify` posts
+notifications through UserNotifications; its delegate is the only unsafe code in the
+workspace. The menu text, the history (read from sidecars) and the icon are
+platform-independent and tested; the agent itself is tested in the library against the
+simulator.
 
 ## Tests
 

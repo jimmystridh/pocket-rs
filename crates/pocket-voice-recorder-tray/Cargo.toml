@@ -1,6 +1,6 @@
 [package]
 name = "pocket-voice-recorder-tray"
-description = "A macOS menu bar app for the Pocket AI voice recorder: downloads new recordings, shows battery, free space and what came in."
+description = "A macOS menu bar app for the Pocket AI voice recorder: keeps it connected, shows and controls its recording, and downloads each recording as it stops."
 version.workspace = true
 edition.workspace = true
 # tray-icon needs 1.92; the library and the CLI keep the workspace's.

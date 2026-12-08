@@ -1,8 +1,10 @@
 # pocket-voice-recorder
 
 Talk to a [Pocket](https://heypocket.com) AI voice recorder without the vendor app or its
-cloud. Pair it, read its status, list recordings, download them over Bluetooth LE or the
-device's WiFi, and delete from the device only what is safely on your disk.
+cloud. Pair it, read its status, start, pause and stop recordings and listen to them as
+they are made, download them over Bluetooth LE or the device's WiFi, and delete from the
+device only what is safely on your disk. An agent (or the macOS menu bar app) keeps the
+Pocket connected the way its phone app does.
 
 This is a Rust port of the device-facing parts of
 [pocket-libre](https://github.com/shahcolate/pocket-libre). It has two crates:
@@ -32,6 +34,8 @@ $ pocket download-all
   - [Freeing up space on the device](#freeing-up-space-on-the-device)
   - [After each download: `--exec`](#after-each-download---exec)
   - [For scripts: `--json` and exit codes](#for-scripts---json-and-exit-codes)
+  - [Recording from here](#recording-from-here)
+  - [Staying connected: the agent](#staying-connected-the-agent)
 - [All commands](#all-commands)
 - [Configuration](#configuration)
 - [WiFi transfer](#wifi-transfer)
@@ -158,7 +162,7 @@ and the key is something the app writes.
 ## Use
 
 ```console
-$ pocket status                    # battery, firmware, storage, state
+$ pocket status                    # battery, firmware, storage, state, the recording under way
 $ pocket list                      # recordings, and which have a local copy
 $ pocket download-all              # everything not downloaded yet (alias: sync)
 $ pocket download --date 2026-12-01 --timestamp 20261201093000
@@ -177,7 +181,9 @@ connection.
 
 Only one program can hold the device's Bluetooth connection, so every device command
 takes a lock first. A second `pocket` doesn't wait: it says which process holds the
-device and exits 1. `watch` skips a round while another command has the device.
+device and exits 1. `watch` skips a round while another command has the device. While an
+[agent](#staying-connected-the-agent) runs, commands go through it instead and never
+need the lock.
 
 ### Freeing up space on the device
 
@@ -242,6 +248,51 @@ one per line, as things happen). Notes, warnings and progress always go to stder
 a [`tracing` filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html)
 instead, such as `POCKET_LOG=pocket_voice_recorder=trace`.
 
+### Recording from here
+
+The Pocket can be driven like its phone app does it. A recording is made in the mode the
+side switch is in: conversation (named `YYYYMMDDHHmmss`) or call (`PH` + `YYMMDDHHmmss`).
+
+```console
+$ pocket record start              # Recording 20261208003703 (conversation mode).
+$ pocket record pause
+$ pocket record resume
+$ pocket record stop
+$ pocket record listen -o now.mp3  # the recording as it is made, until it stops
+$ pocket events                    # what the device reports: started, paused, the switch
+```
+
+While it records, the device streams the recording to a connected client, byte for byte
+the file it becomes, pauses included. `record listen` writes that stream to stdout or a
+file, waiting for a recording to start if none is under way; with an agent running,
+`--from-start` begins with what the agent has already heard. Downloads wait until the
+recording stops: the stream and a download share one characteristic.
+
+### Staying connected: the agent
+
+`pocket agent run` keeps the Pocket connected as the phone app does, and so does the menu
+bar app, which runs the same agent. It:
+
+- follows what the device reports, and asks for the battery every 30 seconds;
+- writes each recording as it streams to a live copy in
+  `$XDG_STATE_HOME/pocket-voice-recorder/live/`, for whatever wants it before the
+  recording ends;
+- downloads the recording when it stops, and removes the live copy once the download is
+  verified (a live copy whose download failed is kept);
+- syncs whatever else is new when the device connects, and with `--delete-after` deletes
+  what has a verified copy;
+- sets the device clock when it has drifted by more than a minute;
+- reconnects when the device comes back: at once, then every 5 seconds for a minute,
+  every 30 seconds for ten, then every 2 minutes (every 5 seconds while a recording was
+  under way).
+
+While it runs, other `pocket` commands reach the device through its socket
+(`agent.sock` beside the device lock), so `pocket status` or `pocket record stop` work
+alongside it. Commands that need the radio itself (`scan`, `pair`, `wifi-transfer`, the
+diagnostics) ask it to step aside for as long as they run. `pocket agent status` shows
+what it knows, `pocket agent sync` downloads now, and `pocket agent release` lets go of
+the device so the phone app can connect, until `pocket agent reconnect`.
+
 ## All commands
 
 | Command | What it does |
@@ -250,7 +301,10 @@ instead, such as `POCKET_LOG=pocket_voice_recorder=trace`.
 | `config` | `show` (secrets shown by their last four characters), `path`, `get`, `set`, `unset`. |
 | `scan` | Look for Bluetooth devices nearby; Pockets are marked. |
 | `pair` | Pair a freshly reset Pocket with a new session key. |
-| `status` | Battery, firmware, storage and state. `--sync-time` also sets the clock. |
+| `status` | Battery, firmware, storage, state, the side switch and the recording under way. `--sync-time` also sets the clock. |
+| `record` | `start`, `pause`, `resume`, `stop` a recording; `listen` to it as it is made. |
+| `events` | Follow what the device reports until interrupted. |
+| `agent` | `run` the agent here; ask a running one for its `status`, to `sync`, `release` the device or `reconnect`. |
 | `time sync` | Set the device clock to this machine's. |
 | `usb [on\|off]` | Show or switch USB mass storage mode. |
 | `list` | The recordings on the device, and the state of each local copy. |
@@ -363,29 +417,37 @@ How the transfer works on the wire is in
 ## Menu bar app (macOS)
 
 `Pocket Tray` sits in the menu bar as a small drawing of the Pocket, filled from the
-bottom to its battery level. Every 15
-minutes it looks for the device; when it is around, it reads the battery, free space and
-firmware, downloads every new recording into the configured folder, and, if you tick
-**Delete from the Pocket after download**, deletes what has a verified copy (the same
-rule as `delete --downloaded`). Click it for:
+bottom to its battery level, and runs the [agent](#staying-connected-the-agent): it
+stays connected and follows the device the way its phone app does. While the Pocket
+records, the drawing's LED glows a dark red with the time beside it; paused, the LED
+turns amber and the time stops; out of reach, the drawing fades. Click it for:
 
-- battery, free space, recordings on the device, firmware, and when it was last seen;
-- what it is doing, or how the last check went;
+- what the Pocket is doing: the recording under way with its name and live copy, or
+  whether it is connected; battery, free space, the side switch, USB storage, firmware;
+- **Start**, **Pause**, **Resume** and **Stop recording**;
+- what it is doing, or how the last sync went; **Sync now**;
 - **Recent recordings**: the last ten downloads (click one to show it in Finder);
-- **Sync now**, **Open recordings folder**, and the delete-after switch.
+- **Recordings on the Pocket**: each one to download (again) or delete;
+- **Set the Pocket's clock now**, **USB storage**, and **Delete from the Pocket after
+  download** (the same rule as `delete --downloaded`);
+- **Open recordings folder**, and **Disconnect, so the phone app can connect** (then
+  **Reconnect**).
 
-It uses the `pocket` configuration (run `pocket setup` first) and the same device lock,
-so it never interrupts a `pocket` command. Build and install it, then start it at login
-with a launch agent:
+It notifies when a recording is saved (click to show it in Finder), when something goes
+wrong, and when the battery falls below 15% and 5%.
+
+It uses the `pocket` configuration (run `pocket setup` first). While it runs, `pocket`
+commands go through it, so the two never fight over the device. Build and install it,
+then start it at login with a launch agent:
 
 ```console
 $ cargo xtask tray-app --install ~/Applications
 $ open ~/Applications/"Pocket Tray.app"
 ```
 
-macOS asks once for Bluetooth access. `POCKET_TRAY_INTERVAL` sets the wait between
-checks in minutes. Its choices and the device as last seen are kept in
-`$XDG_STATE_HOME/pocket-voice-recorder/tray.json`.
+macOS asks for Bluetooth access, for notifications, and for the recordings folder if it
+is in Documents; a rebuilt app may ask again. Its choices and the device as last seen
+are kept in `$XDG_STATE_HOME/pocket-voice-recorder/tray.json`.
 
 ## Troubleshooting
 

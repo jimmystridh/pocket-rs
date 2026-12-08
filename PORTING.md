@@ -41,6 +41,17 @@ Behaviour that differs from upstream on purpose. Each row says why.
 | `status` and the clock | `status` also sets the device clock to this machine's, every time. | `status` only reads; `status --sync-time` or `time sync` sets the clock. Pairing still sets it, as upstream. | A command that reports state should not change it, and scripts poll `status`. The clock names new recordings, so `pair` sets it once the key is accepted. |
 | `explore` | Upstream's tree, then "Raw UUIDs" again as a flat list. | The tree only (with `--json` for a flat, machine-readable form); a one-byte Battery Level is shown as a percentage. | The JSON output serves copy-and-paste better than a second listing. |
 
+## Beyond upstream
+
+Features with no upstream code to port, built on protocol findings that upstream has
+documented or been offered.
+
+| Area | Source | Here |
+|------|--------|------|
+| Recording control | [shahcolate/pocket-libre#51](https://github.com/shahcolate/pocket-libre/pull/51) (unmerged): `APP&STA`, `PAU`, `RESU`, `STO`, `STE` 2 for paused, `MCU&RT` on reconnect, `REC&SECEN` and the `PH` names of call mode. | `Pocket::start_recording`, `pause_recording`, `resume_recording`, `stop_recording`, `mode`, `events`; `pocket record start\|pause\|resume\|stop`, `pocket events`; `status` shows the switch and the recording under way. |
+| Live audio | #51 and the findings added to it (docs/protocol.md, "Live audio, more closely"): the stream is the file, shares `001120A1` with downloads, resumes from the reconnect. | `Pocket::live_audio`; `pocket record listen`. Downloads and WiFi transfers are refused while a recording is under way (`Error::WrongState`). |
+| Staying connected | The vendor app's behaviour in the #51 traces: one connection kept open, `APP&BAT` every 30 s. | The `agent` module: one connection shared with other clients through `HubTransport` and, on Unix, a socket; live copies; a download as each recording stops; reconnection with back-off; the clock set only when it drifted. `pocket agent`, and the menu bar app, which embeds it. |
+
 ## Tests
 
 Every test in upstream's in-scope test files at the pinned commit, and the Rust tests that
