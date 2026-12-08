@@ -13,7 +13,11 @@ Commands:
   config         Show or edit the configuration
   scan           Look for Bluetooth devices nearby
   pair           Pair a freshly reset Pocket with a new session key, without the vendor app
-  status         Show battery, firmware, storage and state
+  status         Show battery, firmware, storage, state, the side switch and the recording under way
+  record         Start, pause, resume or stop a recording, or listen to it as it is made
+  events         Follow what the device reports until interrupted: recordings started, paused,
+                 resumed and stopped (on the device or from here), the side switch, the battery
+  agent          Keep the device connected, as the vendor app does, and share the connection
   time           The device clock
   usb            Show or switch USB mass storage mode
   list           List the recordings on the device, and which have a local copy
@@ -137,7 +141,7 @@ Options:
 ## `pocket status`
 
 ```text
-Show battery, firmware, storage and state
+Show battery, firmware, storage, state, the side switch and the recording under way
 
 Usage: pocket status [OPTIONS]
 
@@ -147,6 +151,66 @@ Options:
 
   -h, --help
           Print help
+```
+
+## `pocket record`
+
+```text
+Start, pause, resume or stop a recording, or listen to it as it is made.
+
+The recording is made in the mode the side switch is in: conversation (named YYYYMMDDHHmmss) or call
+(named PH + YYMMDDHHmmss).
+
+Usage: pocket record <COMMAND>
+
+Commands:
+  start   Start a recording
+  pause   Pause the recording
+  resume  Resume the paused recording
+  stop    Stop the recording. A running agent downloads it right away
+  listen  Write the recording to stdout or a file as it is made, until it stops
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `pocket events`
+
+```text
+Follow what the device reports until interrupted: recordings started, paused, resumed and stopped
+(on the device or from here), the side switch, the battery
+
+Usage: pocket events
+
+Options:
+  -h, --help
+          Print help
+```
+
+## `pocket agent`
+
+```text
+Keep the device connected, as the vendor app does, and share the connection.
+
+The agent (also run by the menu bar app) follows the device: it writes each recording to a live copy
+as it is made, downloads it when it stops, and reconnects when the device comes back in range. While
+it runs, other `pocket` commands go through it instead of connecting themselves.
+
+Usage: pocket agent <COMMAND>
+
+Commands:
+  run        Run the agent here until interrupted
+  status     Show what the running agent knows
+  sync       Download what is new now
+  release    Let go of the device, so the phone app can connect, until `pocket agent reconnect`
+  reconnect  Look for the device again now
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `pocket time`

@@ -365,3 +365,36 @@ async fn an_absent_device_is_looked_for_until_it_comes() {
     sim.set_advertising(true);
     agent.synced().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn it_holds_the_device_lock_only_while_it_works_the_device() {
+    let sim = SimulatedPocket::new();
+    let lock_dir = tempfile::tempdir().unwrap();
+    let lock_path = lock_dir.path().join("device.lock");
+    let held = crate::lock::DeviceLock::acquire(&lock_path, "pid 7 (download-all)").unwrap();
+    let path = lock_path.clone();
+    let mut agent = start(&sim, |c| c.lock_path = Some(path));
+    let status = agent
+        .until("busy", |s| matches!(s.link, LinkStatus::Busy { .. }))
+        .await;
+    assert_eq!(
+        status.link,
+        LinkStatus::Busy {
+            holder: "pid 7 (download-all)".into()
+        }
+    );
+    drop(held);
+    agent.until("connected", connected).await;
+    assert!(matches!(
+        crate::lock::DeviceLock::acquire(&lock_path, "me"),
+        Err(Error::Locked { .. })
+    ));
+    let lease = agent.handle.lease();
+    agent
+        .until("leased", |s| s.link == LinkStatus::Released)
+        .await;
+    let mine = crate::lock::DeviceLock::acquire(&lock_path, "me").unwrap();
+    drop(mine);
+    drop(lease);
+    agent.until("back", connected).await;
+}

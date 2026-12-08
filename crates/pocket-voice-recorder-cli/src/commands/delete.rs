@@ -65,7 +65,7 @@ fn describe(ui: &Ui, recording: &Recording, outcome: Deletion) -> &'static str {
 
 async fn delete_each<P: Platform>(ctx: &Ctx<'_, P>, recordings: &[Recording]) -> Result<Deleted> {
     let (address, key) = ctx.device()?;
-    let transport = ctx.platform.transport().await?;
+    let transport = &ctx.transport().await?;
     let ui = ctx.ui.clone();
     let mut outcomes = Vec::new();
     let report = ctx
@@ -99,8 +99,8 @@ pub(super) async fn downloaded<P: Platform>(
     assume_yes: bool,
 ) -> Result<Deleted> {
     let (address, key) = ctx.device()?;
-    let _lock = ctx.lock("delete")?;
-    let transport = ctx.platform.transport().await?;
+    let _lock = ctx.lock("delete").await?;
+    let transport = &ctx.transport().await?;
     let ui = ctx.ui.clone();
     ui.line(ui.paint(
         "\nRemoving downloaded recordings from the device...",
@@ -187,7 +187,7 @@ pub async fn run<P: Platform>(ctx: &mut Ctx<'_, P>, args: &DeleteArgs) -> Result
                 bail!("aborted; nothing deleted");
             }
         }
-        let _lock = ctx.lock("delete")?;
+        let _lock = ctx.lock("delete").await?;
         delete_each(ctx, std::slice::from_ref(&recording)).await?
     };
     ctx.ui.emit(&deleted.json);

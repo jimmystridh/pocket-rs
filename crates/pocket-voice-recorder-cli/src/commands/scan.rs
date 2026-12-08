@@ -24,6 +24,7 @@ pub async fn scan_for<P: Platform>(ctx: &Ctx<'_, P>, seconds: f64) -> Result<Vec
 }
 
 pub async fn run<P: Platform>(ctx: &mut Ctx<'_, P>, args: &ScanArgs) -> Result<()> {
+    ctx.step_aside().await?;
     let found = scan_for(ctx, args.timeout).await?;
     let shown: Vec<&Advertisement> = found
         .iter()

@@ -577,6 +577,7 @@ pub fn broken_config(ui: &Ui, path: &Path, error: &anyhow::Error) -> Result<()> 
 }
 
 pub async fn run<P: Platform>(ctx: &mut Ctx<'_, P>, args: &DoctorArgs) -> Result<()> {
+    ctx.step_aside().await?;
     let ui = ctx.ui.clone();
     let mut checks = vec![
         check(

@@ -2,7 +2,9 @@
 
 use anyhow::{Result, bail};
 use jiff::Timestamp;
-use pocket_voice_recorder::{DeviceState, FirmwareSupport, sort_chronologically};
+use pocket_voice_recorder::{
+    DeviceEvent, DeviceState, FirmwareSupport, Mark, Mode, sort_chronologically,
+};
 use serde_json::json;
 
 use super::{local_state, recording_json};
@@ -11,9 +13,15 @@ use crate::ui::{Style, bytes, table};
 use crate::{Ctx, Platform};
 
 pub async fn status<P: Platform>(ctx: &mut Ctx<'_, P>, args: &StatusArgs) -> Result<()> {
-    let _lock = ctx.lock("status")?;
+    let _lock = ctx.lock("status").await?;
     let pocket = ctx.interruptible(ctx.connect()).await?;
+    let connected_at = std::time::Instant::now();
     let status = pocket.status().await;
+    let mode = match &status {
+        Ok(_) => pocket.mode().await.ok(),
+        Err(_) => None,
+    };
+    let under_way = recording_under_way(&pocket);
     let synced = match (&status, args.sync_time) {
         (Ok(_), true) => Some(pocket.set_time(Timestamp::now()).await),
         _ => None,
@@ -52,6 +60,32 @@ pub async fn status<P: Platform>(ctx: &mut Ctx<'_, P>, args: &StatusArgs) -> Res
         "State:     {}",
         status.state.map_or_else(unknown, |s| s.to_string())
     ));
+    ui.line(format!(
+        "Switch:    {}",
+        mode.as_ref().map_or_else(unknown, |m| match m {
+            Mode::Conversation => "conversation".to_owned(),
+            Mode::Call => "call".to_owned(),
+            other => format!("unknown ({})", other.code()),
+        })
+    ));
+    let still_recording = status.state.is_none_or(DeviceState::is_recording);
+    let recording = under_way
+        .filter(|_| still_recording)
+        .map(|(name, elapsed_s)| {
+            let running = status.state == Some(DeviceState::Recording);
+            let since = if running {
+                u32::try_from(connected_at.elapsed().as_secs()).unwrap_or(0)
+            } else {
+                0
+            };
+            (name, elapsed_s.saturating_add(since))
+        });
+    if let Some((name, elapsed_s)) = &recording {
+        ui.line(format!(
+            "Recording: {name}, {} in",
+            super::record::clock(*elapsed_s)
+        ));
+    }
     if synced {
         ui.line("Clock:     set to this machine's (UTC)");
     }
@@ -61,17 +95,44 @@ pub async fn status<P: Platform>(ctx: &mut Ctx<'_, P>, args: &StatusArgs) -> Res
         "storage": status.storage.map(|s| json!({
             "free_mb": s.free_mb, "total_mb": s.total_mb, "used_mb": s.used_mb(),
         })),
-        "state": status.state.map(|s| match s {
-            DeviceState::Unknown(code) => code.to_string(),
-            known => known.to_string().to_lowercase(),
-        }),
+        "state": status.state.map(state_json),
+        "mode": mode.as_ref().map(Mode::code),
+        "recording": recording.as_ref().map(|(name, elapsed_s)| json!({
+            "name": name, "elapsed_s": elapsed_s,
+        })),
         "clock_set": synced,
     }));
     Ok(())
 }
 
+/// The recording the device said was under way when the connection came up.
+fn recording_under_way<L: pocket_voice_recorder::Link>(
+    pocket: &pocket_voice_recorder::Pocket<L>,
+) -> Option<(String, u32)> {
+    let mut events = pocket.events_since(Mark::START);
+    let mut found = None;
+    while let Some(event) = events.try_next() {
+        match event {
+            DeviceEvent::RecordingInProgress { name, elapsed_s } => {
+                found = Some((name, elapsed_s));
+            }
+            DeviceEvent::RecordingStopped => found = None,
+            _ => {}
+        }
+    }
+    found
+}
+
+/// A device state as JSON gives it.
+pub(crate) fn state_json(state: DeviceState) -> String {
+    match state {
+        DeviceState::Unknown(code) => code.to_string(),
+        known => known.to_string().to_lowercase(),
+    }
+}
+
 pub async fn time_sync<P: Platform>(ctx: &mut Ctx<'_, P>) -> Result<()> {
-    let _lock = ctx.lock("time sync")?;
+    let _lock = ctx.lock("time sync").await?;
     let pocket = ctx.interruptible(ctx.connect()).await?;
     let now = Timestamp::now();
     let result = pocket.set_time(now).await;
@@ -84,7 +145,7 @@ pub async fn time_sync<P: Platform>(ctx: &mut Ctx<'_, P>) -> Result<()> {
 }
 
 pub async fn usb<P: Platform>(ctx: &mut Ctx<'_, P>, args: &UsbArgs) -> Result<()> {
-    let _lock = ctx.lock("usb")?;
+    let _lock = ctx.lock("usb").await?;
     let pocket = ctx.interruptible(ctx.connect()).await?;
     let result = async {
         let mut state = match args.mode {
@@ -129,7 +190,7 @@ pub async fn list<P: Platform>(ctx: &mut Ctx<'_, P>, args: &ListArgs) -> Result<
         .map(|d| super::date(d, "--date"))
         .transpose()?;
     let store = ctx.store(args.output_dir.as_deref());
-    let _lock = ctx.lock("list")?;
+    let _lock = ctx.lock("list").await?;
     let pocket = ctx.interruptible(ctx.connect()).await?;
     let result = async {
         let dates = match &only {

@@ -21,6 +21,67 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// `pocket record`.
+#[derive(Debug, Subcommand)]
+pub enum RecordCommand {
+    /// Start a recording.
+    Start,
+    /// Pause the recording.
+    Pause,
+    /// Resume the paused recording.
+    Resume,
+    /// Stop the recording. A running agent downloads it right away.
+    Stop,
+    /// Write the recording to stdout or a file as it is made, until it stops.
+    ///
+    /// The device streams a recording to a connected client as it records it, byte for
+    /// byte the file it becomes. Waits for a recording to start if none is under way.
+    Listen(ListenArgs),
+}
+
+/// `pocket record listen`.
+#[derive(Debug, Args)]
+pub struct ListenArgs {
+    /// Write here instead of stdout.
+    #[arg(short, long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// Begin with what a running agent's live copy already holds, so the output is the
+    /// recording from its start.
+    #[arg(long)]
+    pub from_start: bool,
+}
+
+/// `pocket agent`.
+#[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// Run the agent here until interrupted.
+    ///
+    /// Live copies go to the state folder (live/ beside the device lock) and are removed
+    /// once their verified downloads are saved.
+    Run(AgentRunArgs),
+    /// Show what the running agent knows.
+    Status,
+    /// Download what is new now.
+    Sync,
+    /// Let go of the device, so the phone app can connect, until `pocket agent reconnect`.
+    Release,
+    /// Look for the device again now.
+    Reconnect,
+}
+
+/// `pocket agent run`.
+#[derive(Debug, Args)]
+pub struct AgentRunArgs {
+    /// Delete recordings from the device once their verified copies are saved.
+    #[arg(long)]
+    pub delete_after: bool,
+
+    /// Save here instead of the output folder.
+    #[arg(short, long, value_name = "DIR")]
+    pub output_dir: Option<PathBuf>,
+}
+
 /// Options every command takes.
 #[derive(Debug, Args)]
 pub struct Global {
@@ -67,8 +128,25 @@ pub enum Command {
     /// backed up next to it. The vendor app pairs the same way, so a device paired here
     /// is not reachable from the app (or other tools) until it is reset and paired there.
     Pair(PairArgs),
-    /// Show battery, firmware, storage and state.
+    /// Show battery, firmware, storage, state, the side switch and the recording under way.
     Status(StatusArgs),
+    /// Start, pause, resume or stop a recording, or listen to it as it is made.
+    ///
+    /// The recording is made in the mode the side switch is in: conversation (named
+    /// YYYYMMDDHHmmss) or call (named PH + YYMMDDHHmmss).
+    #[command(subcommand)]
+    Record(RecordCommand),
+    /// Follow what the device reports until interrupted: recordings started, paused,
+    /// resumed and stopped (on the device or from here), the side switch, the battery.
+    Events,
+    /// Keep the device connected, as the vendor app does, and share the connection.
+    ///
+    /// The agent (also run by the menu bar app) follows the device: it writes each
+    /// recording to a live copy as it is made, downloads it when it stops, and reconnects
+    /// when the device comes back in range. While it runs, other `pocket` commands go
+    /// through it instead of connecting themselves.
+    #[command(subcommand)]
+    Agent(AgentCommand),
     /// The device clock.
     #[command(subcommand)]
     Time(TimeCommand),

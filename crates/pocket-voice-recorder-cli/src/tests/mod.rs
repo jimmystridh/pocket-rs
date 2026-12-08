@@ -2,6 +2,8 @@
 //! with arguments, a temporary config and scripted answers, and checks what it printed,
 //! its exit code, and what became of the device and the files.
 
+#[cfg(unix)]
+mod agent;
 mod config;
 mod delete;
 mod device;
@@ -9,6 +11,7 @@ mod diagnostics;
 mod doctor;
 mod download;
 mod pair;
+mod record;
 mod repair;
 mod setup;
 mod wifi;

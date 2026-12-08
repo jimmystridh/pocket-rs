@@ -16,6 +16,7 @@ mod config;
 mod hook;
 mod platform;
 mod prompt;
+mod route;
 mod ui;
 
 #[cfg(test)]
@@ -28,6 +29,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use clap::{CommandFactory, FromArgMatches, Parser};
+#[cfg(unix)]
+use pocket_voice_recorder::agent::socket::{SocketLease, SocketTransport};
 use pocket_voice_recorder::lock::DeviceLock;
 use pocket_voice_recorder::store::Store;
 use pocket_voice_recorder::{Pocket, SessionKey, Transport};
@@ -39,6 +42,7 @@ pub use ui::Ui;
 
 use cli::{Cli, Global};
 use config::{ConfigFile, Settings};
+use route::{Route, RouteLink};
 
 /// The `pocket` command, for documentation and completions.
 pub fn command() -> clap::Command {
@@ -109,6 +113,13 @@ impl std::error::Error for Exit {}
 /// The link type of a platform's transport.
 pub(crate) type LinkOf<P> = <<P as Platform>::Transport as Transport>::Link;
 
+/// A session as [`Ctx::connect`] opens it.
+pub(crate) type PocketOf<P> = Pocket<RouteLink<LinkOf<P>>>;
+
+/// How long a command waits for a running agent to let go of the device.
+#[cfg(unix)]
+const STEP_ASIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Everything a command works with.
 pub(crate) struct Ctx<'a, P: Platform> {
     pub platform: &'a P,
@@ -118,6 +129,12 @@ pub(crate) struct Ctx<'a, P: Platform> {
     pub global: Global,
     pub file: ConfigFile,
     pub settings: Settings,
+    /// A running agent, once looked for.
+    #[cfg(unix)]
+    agent: tokio::sync::OnceCell<Option<SocketTransport>>,
+    /// Keeps a running agent away from the device while this command uses it directly.
+    #[cfg(unix)]
+    lease: Option<SocketLease>,
 }
 
 impl<P: Platform> Ctx<'_, P> {
@@ -139,18 +156,82 @@ impl<P: Platform> Ctx<'_, P> {
         self.vars.lock_path()
     }
 
-    /// Takes the device lock for `command`.
-    pub fn lock(&self, command: &str) -> Result<DeviceLock> {
+    /// A running agent's socket, if one answers and this command has not stepped aside.
+    #[cfg(unix)]
+    pub async fn agent(&self) -> Option<SocketTransport> {
+        if self.lease.is_some() {
+            return None;
+        }
+        self.agent
+            .get_or_init(|| async {
+                let path = self.vars.agent_socket().ok()?;
+                SocketTransport::probe(path).await
+            })
+            .await
+            .clone()
+    }
+
+    /// Whether commands go through a running agent.
+    pub async fn uses_agent(&self) -> bool {
+        #[cfg(unix)]
+        return self.agent().await.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// Takes the device lock for `command`, unless a running agent holds the device, in
+    /// which case the agent takes turns between its clients.
+    pub async fn lock(&self, command: &str) -> Result<Option<DeviceLock>> {
+        #[cfg(unix)]
+        if self.agent().await.is_some() {
+            return Ok(None);
+        }
         let holder = format!("pid {} ({command})", std::process::id());
-        Ok(DeviceLock::acquire(&self.lock_path()?, &holder)?)
+        Ok(Some(DeviceLock::acquire(&self.lock_path()?, &holder)?))
+    }
+
+    /// The way to the device: through a running agent, or this machine's Bluetooth.
+    pub async fn transport(&self) -> Result<Route<'_, P::Transport>> {
+        #[cfg(unix)]
+        if let Some(agent) = self.agent().await {
+            return Ok(Route::Agent(agent));
+        }
+        Ok(Route::Direct(self.platform.transport().await?))
+    }
+
+    /// For a command that needs this machine's Bluetooth itself: a running agent lets go
+    /// of the device for as long as the command runs.
+    pub async fn step_aside(&mut self) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(agent) = self.agent().await {
+            use pocket_voice_recorder::agent::LinkStatus;
+            use pocket_voice_recorder::agent::socket::{Answer, Request};
+            self.ui.note("Asking the agent to let go of the Pocket...");
+            let lease = agent.lease().await?;
+            let deadline = tokio::time::Instant::now() + STEP_ASIDE_WAIT;
+            loop {
+                let released = matches!(
+                    agent.request(Request::Status).await,
+                    Ok(Answer::Status(status)) if matches!(status.link, LinkStatus::Released)
+                );
+                if released || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            self.lease = Some(lease);
+        }
+        Ok(())
     }
 
     /// Connects and authenticates.
-    pub async fn connect(&self) -> Result<Pocket<LinkOf<P>>> {
+    pub async fn connect(&self) -> Result<PocketOf<P>> {
         let (address, key) = self.device()?;
-        let transport = self.platform.transport().await?;
-        self.ui.note(format!("Connecting to {address}..."));
-        Ok(Pocket::connect(transport, &address, &key).await?)
+        let transport = self.transport().await?;
+        if matches!(transport, Route::Direct(_)) {
+            self.ui.note(format!("Connecting to {address}..."));
+        }
+        Ok(Pocket::connect(&transport, &address, &key).await?)
     }
 
     /// Runs `work`, or stops with [`Exit::Interrupted`] on Ctrl-C.
@@ -241,6 +322,10 @@ async fn dispatch<P: Platform>(
         global: cli.global,
         file,
         settings,
+        #[cfg(unix)]
+        agent: tokio::sync::OnceCell::new(),
+        #[cfg(unix)]
+        lease: None,
     };
     commands::run(&mut ctx, cli.command).await
 }

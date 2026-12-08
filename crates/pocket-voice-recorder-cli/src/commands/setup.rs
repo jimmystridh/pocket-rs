@@ -11,6 +11,7 @@ use crate::ui::Style;
 use crate::{Ctx, Platform};
 
 pub async fn run<P: Platform>(ctx: &mut Ctx<'_, P>) -> Result<()> {
+    ctx.step_aside().await?;
     let ui = ctx.ui.clone();
     if ui.is_json() {
         bail!("setup asks questions; it has no --json output");

@@ -20,7 +20,7 @@ use super::download::{report_batch, report_plan, selection};
 use crate::cli::{WifiBackendArg, WifiDiscoverArgs, WifiTransferArgs};
 use crate::hook::Hooks;
 use crate::ui::{Progress, Style, Ui};
-use crate::{Ctx, Exit, LinkOf, Platform};
+use crate::{Ctx, Exit, Platform, PocketOf};
 
 fn backend(arg: WifiBackendArg) -> BackendKind {
     match arg {
@@ -154,7 +154,7 @@ fn on_wifi_event(ui: &Ui, bar: &Bar, event: WifiEvent) {
 /// Runs the session to the end, always putting this machine's WiFi back.
 async fn transfer_over<P: Platform>(
     ctx: &Ctx<'_, P>,
-    pocket: &Pocket<LinkOf<P>>,
+    pocket: &PocketOf<P>,
     options: WifiOptions,
     jobs: &[Job],
     hooks: &Hooks,
@@ -218,9 +218,10 @@ async fn transfer_over<P: Platform>(
 }
 
 pub async fn transfer<P: Platform>(ctx: &mut Ctx<'_, P>, args: &WifiTransferArgs) -> Result<()> {
+    ctx.step_aside().await?;
     let store = ctx.store(args.selection.output_dir.as_deref());
     let since = selection(&args.selection, args.overwrite)?.since;
-    let lock = ctx.lock("wifi-transfer")?;
+    let lock = ctx.lock("wifi-transfer").await?;
     let pocket = ctx.interruptible(ctx.connect()).await?;
     let ui = ctx.ui.clone();
 

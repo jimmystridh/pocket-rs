@@ -51,7 +51,8 @@ fn value_text(uuid: Uuid, value: &[u8]) -> String {
 }
 
 pub async fn explore<P: Platform>(ctx: &mut Ctx<'_, P>) -> Result<()> {
-    let _lock = ctx.lock("explore")?;
+    ctx.step_aside().await?;
+    let _lock = ctx.lock("explore").await?;
     let (link, _notifications) = open(ctx).await?;
     let explored = ctx
         .interruptible(async { Ok(gatt::explore(&link).await) })
@@ -118,7 +119,8 @@ pub async fn explore<P: Platform>(ctx: &mut Ctx<'_, P>) -> Result<()> {
 }
 
 pub async fn sniff<P: Platform>(ctx: &mut Ctx<'_, P>, args: &SniffArgs) -> Result<()> {
-    let _lock = ctx.lock("sniff")?;
+    ctx.step_aside().await?;
+    let _lock = ctx.lock("sniff").await?;
     let (link, mut notifications) = open(ctx).await?;
     let skip = if args.uart {
         vec![]
@@ -348,6 +350,7 @@ async fn probe_over<P: Platform>(
 }
 
 pub async fn probe<P: Platform>(ctx: &mut Ctx<'_, P>, args: &ProbeArgs) -> Result<()> {
+    ctx.step_aside().await?;
     if !(args.wait.is_finite() && args.wait >= 0.0) {
         bail!("--wait must be a number of seconds");
     }
@@ -366,7 +369,7 @@ pub async fn probe<P: Platform>(ctx: &mut Ctx<'_, P>, args: &ProbeArgs) -> Resul
             .warn("no session key configured; probing without authenticating");
         None
     };
-    let _lock = ctx.lock("probe")?;
+    let _lock = ctx.lock("probe").await?;
 
     let targets: Vec<String> = if args.sweep && args.characteristic.is_none() {
         let (_, writable) = probe_over(ctx, None, &[], wait, None).await?;

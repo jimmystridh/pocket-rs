@@ -88,8 +88,8 @@ pub async fn one<P: Platform>(ctx: &mut Ctx<'_, P>, args: &DownloadArgs) -> Resu
         None => store.path_for(&wanted.id),
     };
     let (address, key) = ctx.device()?;
-    let _lock = ctx.lock("download")?;
-    let transport = ctx.platform.transport().await?;
+    let _lock = ctx.lock("download").await?;
+    let transport = &ctx.transport().await?;
 
     // The listing gives the duration, which the download is checked against and which
     // `delete --downloaded` later compares with.
@@ -241,8 +241,8 @@ pub async fn all<P: Platform>(ctx: &mut Ctx<'_, P>, args: &DownloadAllArgs) -> R
     let selection = selection(&args.selection, args.overwrite)?;
     let store = ctx.store(args.selection.output_dir.as_deref());
     let (address, key) = ctx.device()?;
-    let lock = ctx.lock("download-all")?;
-    let transport = ctx.platform.transport().await?;
+    let lock = ctx.lock("download-all").await?;
+    let transport = &ctx.transport().await?;
 
     ctx.ui.note(format!("Connecting to {address}..."));
     let recordings = ctx
@@ -330,6 +330,13 @@ pub async fn watch<P: Platform>(ctx: &mut Ctx<'_, P>, args: &WatchArgs) -> Resul
     if !(args.interval.is_finite() && args.interval > 0.0) {
         bail!("--interval must be a positive number of seconds");
     }
+    #[cfg(unix)]
+    if ctx.agent().await.is_some() {
+        bail!(
+            "an agent (the menu bar app or `pocket agent run`) is already connected and \
+             downloads new recordings as they are made; see `pocket agent status`"
+        );
+    }
     let options = WatchOptions {
         interval: Duration::from_secs_f64(args.interval),
         selection: selection(&args.selection, false)?,
@@ -338,7 +345,7 @@ pub async fn watch<P: Platform>(ctx: &mut Ctx<'_, P>, args: &WatchArgs) -> Resul
     };
     let store = ctx.store(args.selection.output_dir.as_deref());
     let (address, key) = ctx.device()?;
-    let transport = ctx.platform.transport().await?;
+    let transport = &ctx.transport().await?;
     let ui = ctx.ui.clone();
     ui.line(ui.paint(format!("Watching for {address}"), Style::Bold));
     ui.line(format!("  Interval: {:.0}s", args.interval));

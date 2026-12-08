@@ -90,6 +90,17 @@ pub struct Events<L: Link> {
 }
 
 impl<L: Link> Events<L> {
+    /// The next event that has already arrived, without waiting.
+    pub fn try_next(&mut self) -> Option<DeviceEvent> {
+        while let Some((message, next)) = self.core.message_after(self.next) {
+            self.next = next;
+            if let Some(event) = DeviceEvent::from_message(&message) {
+                return Some(event);
+            }
+        }
+        None
+    }
+
     /// The next event, or `None` once the connection is gone and every event before
     /// that has been read.
     pub async fn next(&mut self) -> Option<DeviceEvent> {
@@ -127,6 +138,17 @@ pub enum LivePacket {
 }
 
 impl LiveAudio {
+    /// The next packet that has already arrived, without waiting. The device's replies
+    /// and its audio arrive in order, so once an event has been read, every packet sent
+    /// before it is here.
+    pub fn try_next(&mut self) -> Option<LivePacket> {
+        match self.receiver.try_recv() {
+            Ok(bytes) => Some(LivePacket::Audio(bytes)),
+            Err(broadcast::error::TryRecvError::Lagged(missed)) => Some(LivePacket::Missed(missed)),
+            Err(_) => None,
+        }
+    }
+
     /// The next packet, or `None` once the connection is gone.
     pub async fn next(&mut self) -> Option<LivePacket> {
         match self.receiver.recv().await {

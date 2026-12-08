@@ -134,6 +134,13 @@ impl Ui {
         let _ = inner.err.flush();
     }
 
+    /// Bytes on stdout, as they are: audio.
+    pub fn bytes(&self, data: &[u8]) {
+        let mut inner = self.inner();
+        let _ = inner.out.write_all(data);
+        let _ = inner.out.flush();
+    }
+
     /// A line of the result, unless the result is JSON.
     pub fn line(&self, text: impl Display) {
         let mut inner = self.inner();

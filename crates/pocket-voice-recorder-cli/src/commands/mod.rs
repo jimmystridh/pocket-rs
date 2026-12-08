@@ -1,5 +1,6 @@
 //! One module per command.
 
+mod agent;
 mod config;
 mod delete;
 mod device;
@@ -7,6 +8,7 @@ mod diagnostics;
 pub mod doctor;
 mod download;
 mod pair;
+mod record;
 mod repair;
 mod scan;
 mod setup;
@@ -28,6 +30,9 @@ pub async fn run<P: Platform>(ctx: &mut Ctx<'_, P>, command: Command) -> Result<
         Command::Scan(args) => scan::run(ctx, &args).await,
         Command::Pair(args) => pair::run(ctx, &args).await,
         Command::Status(args) => device::status(ctx, &args).await,
+        Command::Record(command) => record::run(ctx, command).await,
+        Command::Events => record::events(ctx).await,
+        Command::Agent(command) => agent::run(ctx, command).await,
         Command::Time(cli::TimeCommand::Sync) => device::time_sync(ctx).await,
         Command::Usb(args) => device::usb(ctx, &args).await,
         Command::List(args) => device::list(ctx, &args).await,

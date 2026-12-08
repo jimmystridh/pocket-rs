@@ -1,0 +1,34 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pocket-record 1  "pocket-record " 
+.SH NAME
+pocket\-record \- Start, pause, resume or stop a recording, or listen to it as it is made
+.SH SYNOPSIS
+\fBpocket\-record\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Start, pause, resume or stop a recording, or listen to it as it is made.
+.PP
+The recording is made in the mode the side switch is in: conversation (named YYYYMMDDHHmmss) or call (named PH + YYMMDDHHmmss).
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help (see a summary with \*(Aq\-h\*(Aq)
+.SH SUBCOMMANDS
+.TP
+pocket\-record\-start(1)
+Start a recording
+.TP
+pocket\-record\-pause(1)
+Pause the recording
+.TP
+pocket\-record\-resume(1)
+Resume the paused recording
+.TP
+pocket\-record\-stop(1)
+Stop the recording. A running agent downloads it right away
+.TP
+pocket\-record\-listen(1)
+Write the recording to stdout or a file as it is made, until it stops
+.TP
+pocket\-record\-help(1)
+Print this message or the help of the given subcommand(s)

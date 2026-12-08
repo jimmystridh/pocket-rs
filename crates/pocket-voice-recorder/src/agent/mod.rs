@@ -32,6 +32,7 @@ use crate::cleanup::{CleanupOptions, delete_recordings, find_downloaded};
 use crate::download::FetchOptions;
 use crate::error::{Error, Result};
 use crate::link::{Link, Transport};
+use crate::lock::DeviceLock;
 use crate::recording::{DeviceEvent, LivePacket};
 use crate::session::{Connection, Mark, Pocket, Timing};
 use crate::store::Store;
@@ -108,6 +109,9 @@ pub struct AgentConfig {
     pub drift: Duration,
     /// When to look again.
     pub retry: Retry,
+    /// The device lock to hold while looking for the device and connected to it, so
+    /// other processes do not connect meanwhile.
+    pub lock_path: Option<PathBuf>,
 }
 
 impl AgentConfig {
@@ -131,6 +135,7 @@ impl AgentConfig {
             heartbeat: Duration::from_secs(30),
             drift: Duration::from_secs(60),
             retry: Retry::default(),
+            lock_path: None,
         }
     }
 }
@@ -159,6 +164,11 @@ pub enum LinkStatus {
     Released,
     /// The device refused the session key.
     KeyRefused,
+    /// Another process holds the device lock.
+    Busy {
+        /// Who, as its lock says.
+        holder: String,
+    },
 }
 
 /// What the device last reported.
@@ -473,6 +483,14 @@ pub struct Lease {
     _guard: oneshot::Sender<()>,
 }
 
+/// How a look for the device went.
+enum Attempt {
+    Ended(Ended),
+    NotReached,
+    Refused,
+    Busy(String),
+}
+
 /// Why a connection ended.
 enum Ended {
     Lost { recording: bool },
@@ -496,7 +514,7 @@ impl<T: Transport> std::fmt::Debug for Agent<T> {
     }
 }
 
-impl<T: Transport + 'static> Agent<T> {
+impl<T: Transport> Agent<T> {
     /// An agent for `config`'s device, connecting through `transport`. Nothing happens
     /// until it [`run`](Self::run)s.
     pub fn new(transport: T, config: AgentConfig) -> (Self, AgentHandle<T::Link>) {
@@ -540,10 +558,10 @@ impl<T: Transport + 'static> Agent<T> {
                     Some(_) => continue,
                 }
             }
-            match self.connect_once().await {
-                Ok(()) => {
+            match self.attempt().await {
+                Attempt::Ended(ended) => {
                     gone_since = None;
-                    match self.connected().await {
+                    match ended {
                         Ended::Lost { recording } => recording_dropped = recording,
                         Ended::Released => {
                             self.shared.update(|s| s.link = LinkStatus::Released);
@@ -558,18 +576,24 @@ impl<T: Transport + 'static> Agent<T> {
                         Ended::Quit => return,
                     }
                 }
-                Err(Error::KeyRejected) => {
+                Attempt::Refused => {
                     self.shared.update(|s| s.link = LinkStatus::KeyRefused);
                     self.shared.tell(AgentEvent::Problem(
                         "the Pocket refused the session key; run `pocket setup` or `pocket pair`"
                             .into(),
                     ));
                 }
-                Err(error) => tracing::debug!(%error, "the Pocket was not reached"),
+                Attempt::Busy(holder) => {
+                    self.shared.update(|s| s.link = LinkStatus::Busy { holder });
+                }
+                Attempt::NotReached => {}
             }
             let gone = gone_since.get_or_insert_with(Instant::now).elapsed();
             let delay = retry.delay(gone, recording_dropped);
-            if !matches!(self.shared.status.borrow().link, LinkStatus::KeyRefused) {
+            if !matches!(
+                self.shared.status.borrow().link,
+                LinkStatus::KeyRefused | LinkStatus::Busy { .. }
+            ) {
                 let next_try_at = Timestamp::now()
                     .checked_add(delay)
                     .unwrap_or_else(|_| Timestamp::now());
@@ -590,6 +614,32 @@ impl<T: Transport + 'static> Agent<T> {
                     }
                     Some(Control::Quit) | None => return,
                 },
+            }
+        }
+    }
+
+    /// One look for the device, and following it if found, with the device lock held.
+    async fn attempt(&mut self) -> Attempt {
+        let _lock = match &self.shared.config.lock_path {
+            Some(path) => {
+                let holder = format!("pid {} (agent)", std::process::id());
+                match DeviceLock::acquire(path, &holder) {
+                    Ok(lock) => Some(lock),
+                    Err(Error::Locked { holder }) => return Attempt::Busy(holder),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not take the device lock");
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        match self.connect_once().await {
+            Ok(()) => Attempt::Ended(self.connected().await),
+            Err(Error::KeyRejected) => Attempt::Refused,
+            Err(error) => {
+                tracing::debug!(%error, "the Pocket was not reached");
+                Attempt::NotReached
             }
         }
     }

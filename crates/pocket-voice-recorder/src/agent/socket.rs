@@ -138,11 +138,12 @@ fn socket_error(what: &str, path: &Path, error: std::io::Error) -> Error {
 
 /// Serves `handle`'s agent at `path` until the listener fails.
 ///
-/// A socket left by an agent that is gone is replaced; one that still answers is
-/// [`Error::Locked`]. The socket is readable by this user only.
+/// A socket left by an agent that is gone, or that no longer answers, is replaced; one
+/// that still answers is [`Error::Locked`]. The socket is readable by this user only.
 pub async fn serve<L: Link>(handle: AgentHandle<L>, path: &Path) -> Result<()> {
     if path.exists() {
-        if UnixStream::connect(path).await.is_ok() {
+        let answers = tokio::time::timeout(LIVE_PROBE, SocketTransport::probe(path)).await;
+        if matches!(answers, Ok(Some(_))) {
             return Err(Error::Locked {
                 holder: format!("an agent at {}", path.display()),
             });
@@ -171,6 +172,9 @@ pub async fn serve<L: Link>(handle: AgentHandle<L>, path: &Path) -> Result<()> {
         });
     }
 }
+
+/// How long an agent already at the socket has to answer before it counts as gone.
+const LIVE_PROBE: Duration = Duration::from_secs(1);
 
 /// One process talking to the agent.
 async fn client<L: Link>(handle: AgentHandle<L>, stream: UnixStream) -> std::io::Result<()> {
@@ -567,7 +571,7 @@ mod tests {
         let server = handle.clone();
         let at = path.clone();
         tokio::spawn(async move { serve(server, &at).await });
-        for _ in 0..100 {
+        for _ in 0..500 {
             if let Some(transport) = SocketTransport::probe(&path).await {
                 assert!(handle.wait_connected(Duration::from_secs(30)).await);
                 return (transport, handle);
@@ -657,11 +661,16 @@ mod tests {
         drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
         assert!(stale.exists());
         let at = stale.clone();
-        tokio::spawn(async move { serve(handle, &at).await });
-        for _ in 0..100 {
+        let replacing = tokio::spawn(async move { serve(handle, &at).await });
+        for _ in 0..500 {
             if SocketTransport::probe(&stale).await.is_some() {
                 return;
             }
+            assert!(
+                !replacing.is_finished(),
+                "serving stopped: {:?}",
+                replacing.await
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the stale socket was not replaced");

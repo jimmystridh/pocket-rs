@@ -143,6 +143,7 @@ async fn address<P: Platform>(ctx: &Ctx<'_, P>) -> Result<String> {
 }
 
 pub async fn run<P: Platform>(ctx: &mut Ctx<'_, P>, args: &PairArgs) -> Result<()> {
+    ctx.step_aside().await?;
     let key = match &args.new_key {
         Some(text) => {
             let key: SessionKey = text.parse().context("--new-key")?;
@@ -153,7 +154,7 @@ pub async fn run<P: Platform>(ctx: &mut Ctx<'_, P>, args: &PairArgs) -> Result<(
         }
         None => SessionKey::generate(),
     };
-    let _lock = ctx.lock("pair")?;
+    let _lock = ctx.lock("pair").await?;
     let address = address(ctx).await?;
 
     let configured_address = ctx.file.get(Setting::Address).map(str::to_owned);

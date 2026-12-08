@@ -86,6 +86,15 @@ impl Vars {
             .join("config.toml"))
     }
 
+    /// Where a running agent listens: `POCKET_AGENT_SOCKET`, or `agent.sock` beside the
+    /// device lock.
+    pub fn agent_socket(&self) -> Result<PathBuf> {
+        if let Some(path) = self.get("POCKET_AGENT_SOCKET") {
+            return Ok(self.expand(Path::new(path)));
+        }
+        Ok(self.lock_path()?.with_file_name("agent.sock"))
+    }
+
     /// `$XDG_STATE_HOME/pocket-voice-recorder/device.lock` (`%LOCALAPPDATA%` on Windows).
     pub fn lock_path(&self) -> Result<PathBuf> {
         Ok(self
