@@ -1519,12 +1519,10 @@ dependencies = [
  "indicatif",
  "jiff",
  "pocket-voice-recorder",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "toml_edit",
- "tracing",
  "tracing-subscriber",
  "uuid",
 ]
