@@ -23,7 +23,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSString};
 use pocket_voice_recorder::agent::socket::{SocketTransport, serve};
 use pocket_voice_recorder::agent::{
-    Agent, AgentConfig, AgentEvent, AgentHandle, AgentStatus, DeviceInfo, LinkStatus,
+    Agent, AgentConfig, AgentEvent, AgentHandle, AgentStatus, DeviceInfo,
 };
 use pocket_voice_recorder::ble::{BleLink, BleTransport};
 use pocket_voice_recorder::cleanup::delete_recordings;
@@ -39,7 +39,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use crate::history::{self, Entry};
 use crate::icon::{self, Face, Ink};
 use crate::login;
-use crate::menu::{self, LoginItem, Snapshot};
+use crate::menu::{self, LinkAction, LoginItem, Snapshot};
 use crate::notify::Notifier;
 use crate::prefs::Prefs;
 
@@ -461,12 +461,10 @@ fn clicked(id: &MenuId) {
             let wanted = !matches!(login::state(), LoginItem::On | LoginItem::NeedsApproval);
             show_login_item(&ui.open_at_login, login::set(wanted));
         } else if id == ui.connection.id() {
-            if let Some(handle) = handle {
-                if matches!(snapshot.status.link, LinkStatus::Released) {
-                    handle.reconnect();
-                } else {
-                    handle.release();
-                }
+            match (handle, menu::link_action(&snapshot.status.link)) {
+                (Some(handle), Some((_, LinkAction::Release))) => handle.release(),
+                (Some(handle), Some((_, LinkAction::Reconnect))) => handle.reconnect(),
+                _ => {}
             }
         } else if id == ui.open_folder.id() {
             if let Some(folder) = &ui.folder {
@@ -747,14 +745,12 @@ impl Ui {
             self.delete_after.set_checked(snapshot.status.delete_after);
         }
         show_login_item(&self.open_at_login, login::state());
-        let released = matches!(snapshot.status.link, LinkStatus::Released);
-        self.connection.set_text(if released {
-            "Reconnect"
-        } else {
-            "Disconnect, so the phone app can connect"
-        });
+        let link_action = menu::link_action(&snapshot.status.link);
         self.connection
-            .set_enabled(AGENT.get().is_some() && snapshot.problem.is_none());
+            .set_text(link_action.map_or("Reconnect", |(text, _)| text));
+        self.connection.set_enabled(
+            link_action.is_some() && AGENT.get().is_some() && snapshot.problem.is_none(),
+        );
         self.render_history(&snapshot.history, now);
         self.render_on_device(&snapshot, enabled.on_device, now);
     }

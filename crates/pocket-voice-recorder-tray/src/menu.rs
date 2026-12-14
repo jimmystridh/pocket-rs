@@ -262,6 +262,32 @@ pub fn usb_on(snapshot: &Snapshot) -> bool {
     snapshot.device().and_then(|d| d.usb) == Some(true)
 }
 
+/// What the connection item does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkAction {
+    /// Let go of the Pocket, so the phone app can connect.
+    Release,
+    /// Look for the Pocket now, after a release or between tries.
+    Reconnect,
+}
+
+/// The connection item's text and what a click does; `None` while the first look is under
+/// way, when there is nothing to offer.
+pub fn link_action(link: &LinkStatus) -> Option<(&'static str, LinkAction)> {
+    match link {
+        LinkStatus::Connected { .. } | LinkStatus::Connecting => Some((
+            "Disconnect, so the phone app can connect",
+            LinkAction::Release,
+        )),
+        LinkStatus::Released
+        | LinkStatus::Searching { .. }
+        | LinkStatus::KeyRefused
+        | LinkStatus::Busy { .. } => Some(("Reconnect", LinkAction::Reconnect)),
+        // `Starting`, and any state added later.
+        _ => None,
+    }
+}
+
 /// Whether the app opens at login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginItem {
@@ -615,6 +641,33 @@ mod tests {
         assert_eq!(ago(at("2026-12-06T17:00:00Z"), now), "1 day ago");
         assert_eq!(ago(at("2026-12-01T18:00:00Z"), now), "6 days ago");
         assert_eq!(ago(at("2026-12-08T18:00:00Z"), now), "just now");
+    }
+
+    #[test]
+    fn disconnect_is_offered_only_with_a_connection_and_reconnect_otherwise() {
+        let connected = LinkStatus::Connected {
+            since: at("2026-12-14T18:00:00Z"),
+        };
+        let searching = LinkStatus::Searching {
+            next_try_at: at("2026-12-14T18:02:00Z"),
+        };
+        assert_eq!(
+            link_action(&connected).map(|(_, action)| action),
+            Some(LinkAction::Release)
+        );
+        assert_eq!(
+            link_action(&LinkStatus::Connecting).map(|(_, action)| action),
+            Some(LinkAction::Release)
+        );
+        assert_eq!(
+            link_action(&searching),
+            Some(("Reconnect", LinkAction::Reconnect))
+        );
+        assert_eq!(
+            link_action(&LinkStatus::Released),
+            Some(("Reconnect", LinkAction::Reconnect))
+        );
+        assert_eq!(link_action(&LinkStatus::Starting), None);
     }
 
     #[test]
