@@ -6,6 +6,12 @@ All notable changes to both crates. The format follows
 
 ## [Unreleased]
 
+### Library (`pocket-voice-recorder`)
+
+- Fixed: `LiveAudio` no longer passes on audio that arrives after the device reports
+  the recording stopped. Through the agent, that is another client's download, and a
+  slow `pocket record listen` could append its first block to the recording.
+
 ### Menu bar app (`pocket-voice-recorder-tray`, macOS)
 
 - **Open at login**: adds the app to the Login Items in System Settings (macOS 13 or

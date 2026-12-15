@@ -193,7 +193,12 @@ impl Mailbox {
                 }
             }
             LinkEvent::Audio(bytes) => {
+                // After `MCU&STO`, audio is a download, if another client of the
+                // agent's connection runs one; a recording's audio is all here by then.
+                // Paused still streams: audio resumes before `MCU&RESU`.
+                let stopped = self.recording() == Some(DeviceState::Idle);
                 if !self.audio().feed(&bytes)
+                    && !stopped
                     && let Some(live) = self.live().as_ref()
                 {
                     // No listener is not an error: the audio is just not wanted.

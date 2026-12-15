@@ -140,7 +140,8 @@ pub enum LivePacket {
 impl LiveAudio {
     /// The next packet that has already arrived, without waiting. The device's replies
     /// and its audio arrive in order, so once an event has been read, every packet sent
-    /// before it is here.
+    /// before it is here; and nothing that arrives after [`DeviceEvent::RecordingStopped`]
+    /// is live, so after reading it, this gives the rest of the recording and then `None`.
     pub fn try_next(&mut self) -> Option<LivePacket> {
         match self.receiver.try_recv() {
             Ok(bytes) => Some(LivePacket::Audio(bytes)),

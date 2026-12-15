@@ -357,3 +357,33 @@ async fn a_dropped_session_lets_go_of_the_device() {
     assert!(!sim.is_connected());
     pocket(&sim).await;
 }
+
+#[test]
+fn audio_after_the_device_said_it_stopped_is_not_live() {
+    let mailbox = Mailbox::new();
+    let mut live = mailbox.listen().unwrap();
+    let reply = |text: &str| LinkEvent::Reply(text.as_bytes().to_vec());
+    let audio = |byte: u8| LinkEvent::Audio(vec![byte; 4]);
+
+    mailbox.deliver(audio(1));
+    mailbox.deliver(reply("MCU&STA&20261207222713"));
+    mailbox.deliver(audio(2));
+    mailbox.deliver(reply("MCU&PAU"));
+    mailbox.deliver(audio(3));
+    mailbox.deliver(reply("MCU&RESU"));
+    mailbox.deliver(reply("MCU&STO"));
+    // Another client's download, which the agent's hub passes on to every client.
+    mailbox.deliver(audio(4));
+    mailbox.deliver(reply("MCU&STA&20261207222900"));
+    mailbox.deliver(audio(5));
+
+    let heard: Vec<u8> = std::iter::from_fn(|| live.try_recv().ok())
+        .map(|packet| packet[0])
+        .collect();
+    assert_eq!(
+        heard,
+        [1, 2, 3, 5],
+        "before any state is known, and while paused (audio resumes before RESU), \
+         audio is live; once the device has stopped, it is not"
+    );
+}
