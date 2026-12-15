@@ -420,7 +420,11 @@ How the transfer works on the wire is in
 bottom to its battery level, and runs the [agent](#staying-connected-the-agent): it
 stays connected and follows the device the way its phone app does. While the Pocket
 records, the drawing's LED glows a dark red with the time beside it; paused, the LED
-turns amber and the time stops; out of reach, the drawing fades. Click it for:
+turns amber and the time stops; out of reach, the drawing fades.
+
+![The Pocket Tray menu, open on a connected Pocket](docs/images/tray-menu.png)
+
+Click it for:
 
 - what the Pocket is doing: the recording under way with its name and live copy, or
   whether it is connected; battery, free space, the side switch, USB storage, firmware;
@@ -430,8 +434,8 @@ turns amber and the time stops; out of reach, the drawing fades. Click it for:
 - **Recordings on the Pocket**: each one to download (again) or delete;
 - **Set the Pocket's clock now**, **USB storage**, and **Delete from the Pocket after
   download** (the same rule as `delete --downloaded`);
-- **Open recordings folder**, and **Disconnect, so the phone app can connect** (then
-  **Reconnect**);
+- **Open recordings folder**, and **Disconnect, so the phone app can connect**, or
+  **Reconnect** while it isn't connected;
 - **Open at login**, which adds it to System Settings › General › Login Items (macOS 13
   or later).
 
