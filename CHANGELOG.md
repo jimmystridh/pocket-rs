@@ -10,6 +10,8 @@ All notable changes to both crates. The format follows
 
 - **Open at login**: adds the app to the Login Items in System Settings (macOS 13 or
   later).
+- The connection item offers **Reconnect** while the Pocket is out of reach, not
+  **Disconnect**.
 
 ## [0.2.0] - 2026-12-08
 
