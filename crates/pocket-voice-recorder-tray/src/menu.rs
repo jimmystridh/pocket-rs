@@ -2,10 +2,11 @@
 
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _};
-use pocket_voice_recorder::Mode;
 use pocket_voice_recorder::agent::{
     AgentStatus, DeviceInfo, LinkStatus, OnDevice, RecordingStatus, Work,
 };
+
+use pocket_voice_recorder::{Mode, Recording};
 
 use crate::history::{self, Entry};
 use crate::icon::{Face, Look};
@@ -82,6 +83,7 @@ pub fn headline(snapshot: &Snapshot, now: Timestamp) -> String {
         LinkStatus::Released => "Pocket: disconnected, the phone app can connect".into(),
         LinkStatus::KeyRefused => "Pocket: the session key was refused".into(),
         LinkStatus::Busy { holder } => format!("Pocket: in use by {}", shorten(holder, 40)),
+        LinkStatus::Unavailable { reason } => format!("Pocket: {}", shorten(reason, 60)),
         other => format!("Pocket: {other:?}"),
     }
 }
@@ -215,6 +217,33 @@ pub fn on_device_line(item: &OnDevice, now: Timestamp, tz: &TimeZone) -> String 
     line
 }
 
+/// What to ask before deleting a recording from the device: the question, and what the
+/// answer costs.
+pub fn delete_question(
+    recording: &Recording,
+    downloaded: bool,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> (String, String) {
+    let line = on_device_line(
+        &OnDevice {
+            recording: recording.clone(),
+            downloaded: false,
+        },
+        now,
+        tz,
+    );
+    let cost = if downloaded {
+        "It was downloaded to this Mac. Deleting it from the Pocket can't be undone."
+    } else {
+        "It has not been downloaded, so this may be the only copy. This can't be undone."
+    };
+    (
+        format!("Delete the recording from the Pocket? ({line})"),
+        cost.to_owned(),
+    )
+}
+
 /// One line of the history, e.g. `Today 18:10, 0:58`.
 pub fn history_line(entry: &Entry, now: Timestamp, tz: &TimeZone) -> String {
     let at = entry.recorded_at.unwrap_or(entry.downloaded_at);
@@ -282,7 +311,8 @@ pub fn link_action(link: &LinkStatus) -> Option<(&'static str, LinkAction)> {
         LinkStatus::Released
         | LinkStatus::Searching { .. }
         | LinkStatus::KeyRefused
-        | LinkStatus::Busy { .. } => Some(("Reconnect", LinkAction::Reconnect)),
+        | LinkStatus::Busy { .. }
+        | LinkStatus::Unavailable { .. } => Some(("Reconnect", LinkAction::Reconnect)),
         // `Starting`, and any state added later.
         _ => None,
     }
@@ -389,8 +419,8 @@ fn shorten(text: &str, max: usize) -> String {
 mod tests {
     use std::path::PathBuf;
 
+    use pocket_voice_recorder::RecordingId;
     use pocket_voice_recorder::agent::SyncSummary;
-    use pocket_voice_recorder::{Recording, RecordingId};
 
     use super::*;
 
@@ -493,6 +523,12 @@ mod tests {
                     holder: "pid 7 (download-all)".into(),
                 },
                 "Pocket: in use by pid 7 (download-all)",
+            ),
+            (
+                LinkStatus::Unavailable {
+                    reason: "Bluetooth is off".into(),
+                },
+                "Pocket: Bluetooth is off",
             ),
         ];
         for (link, expected) in cases {
@@ -631,6 +667,21 @@ mod tests {
             on_device_line(&item, now, &tz),
             "Today 18:10, 1:02:05 (downloaded)"
         );
+    }
+
+    #[test]
+    fn deleting_says_what_it_costs() {
+        let tz = TimeZone::fixed(jiff::tz::offset(1));
+        let now = at("2026-12-07T20:00:00Z");
+        let recording = Recording::new(
+            RecordingId::parse("2026-12-07", "PH261207171015").unwrap(),
+            58,
+        );
+        let (question, cost) = delete_question(&recording, false, now, &tz);
+        assert!(question.contains("Today 18:10, 0:58"), "{question}");
+        assert!(cost.contains("only copy"), "{cost}");
+        let (_, cost) = delete_question(&recording, true, now, &tz);
+        assert!(!cost.contains("only copy"), "{cost}");
     }
 
     #[test]

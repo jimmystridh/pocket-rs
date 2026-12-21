@@ -18,9 +18,11 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAppearanceCustomization as _, NSApplication, NSApplicationActivationPolicy, NSFont,
+    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAppearanceCustomization as _,
+    NSApplication, NSApplicationActivationPolicy, NSFont,
 };
 use objc2_foundation::{NSArray, NSString};
+use pocket_voice_recorder::agent::hub::Credentials;
 use pocket_voice_recorder::agent::socket::{SocketTransport, serve};
 use pocket_voice_recorder::agent::{
     Agent, AgentConfig, AgentEvent, AgentHandle, AgentStatus, DeviceInfo,
@@ -30,7 +32,7 @@ use pocket_voice_recorder::cleanup::delete_recordings;
 use pocket_voice_recorder::download::FetchOptions;
 use pocket_voice_recorder::sync::download_each;
 use pocket_voice_recorder::{Recording, Timing};
-use pocket_voice_recorder_cli::{Configured, Vars, configured};
+use pocket_voice_recorder_cli::{Configured, Vars, configured, credential_source};
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
@@ -181,6 +183,12 @@ async fn start(setup: Configured, delete_after: bool) {
     );
     config.delete_after = delete_after;
     config.lock_path = Some(setup.lock_path.clone());
+    config.credentials = Some(credential_source(
+        Vars::from_env(),
+        setup.config_path.clone(),
+        None,
+        None,
+    ));
     let (agent, handle) = Agent::new(transport, config);
     tokio::spawn(agent.run());
 
@@ -218,17 +226,10 @@ async fn follow_status(handle: &AgentHandle<BleLink>) {
     }
 }
 
-/// Saves the device as seen, for the next start, when something other than the time
-/// it was seen changed.
+/// Saves the device as seen, for the next start, when that changed.
 fn remember(device: Option<&DeviceInfo>, remembered: &mut Option<DeviceInfo>) {
     let Some(device) = device else { return };
-    let same = remembered.as_ref().is_some_and(|before| {
-        DeviceInfo {
-            seen_at: device.seen_at,
-            ..before.clone()
-        } == *device
-    });
-    if same {
+    if remembered.as_ref() == Some(device) {
         return;
     }
     *remembered = Some(device.clone());
@@ -354,12 +355,13 @@ fn act(action: DeviceAction) {
 
 async fn perform(running: &Running, action: &DeviceAction) -> Result<()> {
     let (handle, setup) = (&running.handle, &running.setup);
+    let Credentials { address, key } = handle.credentials();
     match action {
         DeviceAction::Download(recording) => {
             let report = download_each(
                 &handle.transport(),
-                &setup.address,
-                &setup.key,
+                &address,
+                &key,
                 &setup.store,
                 std::slice::from_ref(recording),
                 &FetchOptions::default(),
@@ -386,8 +388,8 @@ async fn perform(running: &Running, action: &DeviceAction) -> Result<()> {
         DeviceAction::Delete(recording) => {
             let report = delete_recordings(
                 &handle.transport(),
-                &setup.address,
-                &setup.key,
+                &address,
+                &key,
                 std::slice::from_ref(recording),
                 &Timing::default(),
                 |_, _| {},
@@ -471,6 +473,13 @@ fn clicked(id: &MenuId) {
                 open(folder, false);
             }
         } else if id == ui.quit.id() {
+            if snapshot.connected() {
+                save(|prefs| {
+                    if let Some(device) = &mut prefs.device {
+                        device.seen_at = Timestamp::now();
+                    }
+                });
+            }
             if let Some(running) = AGENT.get() {
                 let _ = std::fs::remove_file(&running.setup.agent_socket);
             }
@@ -484,7 +493,35 @@ fn clicked(id: &MenuId) {
         } else if let Some(item) = ui.device_items.iter().find(|item| item.download.id() == id) {
             act(DeviceAction::Download(item.recording.clone()));
         } else if let Some(item) = ui.device_items.iter().find(|item| item.delete.id() == id) {
-            act(DeviceAction::Delete(item.recording.clone()));
+            confirm_delete(item.recording.clone(), item.downloaded, ui.tz.clone());
+        }
+    });
+}
+
+/// Deletes `recording` from the Pocket once the user has said so.
+///
+/// The question runs its own event loop, so it is asked after the click is handled: the
+/// menu could otherwise not be redrawn while it is open.
+fn confirm_delete(recording: Recording, downloaded: bool, tz: TimeZone) {
+    DispatchQueue::main().exec_async(move || {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let (question, cost) = menu::delete_question(&recording, downloaded, Timestamp::now(), &tz);
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(&question));
+        alert.setInformativeText(&NSString::from_str(&cost));
+        // The first button is the default, which Return presses.
+        alert.addButtonWithTitle(&NSString::from_str("Keep"));
+        alert
+            .addButtonWithTitle(&NSString::from_str("Delete"))
+            .setHasDestructiveAction(true);
+        // A menu bar app is not active, and the question would open behind other windows.
+        #[allow(deprecated, reason = "its replacement needs macOS 14")]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        if alert.runModal() == NSAlertSecondButtonReturn {
+            act(DeviceAction::Delete(recording));
         }
     });
 }
