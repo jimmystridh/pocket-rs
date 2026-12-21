@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use clap::{CommandFactory, FromArgMatches, Parser};
+use pocket_voice_recorder::agent::CredentialSource;
+use pocket_voice_recorder::agent::hub::Credentials;
 #[cfg(unix)]
 use pocket_voice_recorder::agent::socket::{SocketLease, SocketTransport};
 use pocket_voice_recorder::lock::DeviceLock;
@@ -94,6 +96,24 @@ pub fn configured(vars: &Vars) -> Result<Configured> {
         live_dir: vars.live_dir()?,
         agent_socket: vars.agent_socket()?,
         config_path,
+    })
+}
+
+/// Reads the device's address and key again as they are configured by then, with the
+/// flags given over them, for an agent to follow a new pairing.
+pub fn credential_source(
+    vars: Vars,
+    config_path: PathBuf,
+    address: Option<String>,
+    key: Option<String>,
+) -> CredentialSource {
+    CredentialSource::new(move || {
+        let file = ConfigFile::load(&config_path).ok()?;
+        let settings = Settings::resolve(&file, &vars, address.as_deref(), key.as_deref()).ok()?;
+        Some(Credentials {
+            address: settings.require_address().ok()?.to_owned(),
+            key: settings.require_key().ok()?,
+        })
     })
 }
 

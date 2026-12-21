@@ -29,6 +29,14 @@ pub enum RouteLink<L> {
 }
 
 impl<L: Link> Link for RouteLink<L> {
+    async fn take_turn(&self) -> std::result::Result<(), LinkError> {
+        match self {
+            Self::Direct(link) => link.take_turn().await,
+            #[cfg(unix)]
+            Self::Agent(link) => link.take_turn().await,
+        }
+    }
+
     async fn write_command(&self, payload: &[u8]) -> std::result::Result<(), LinkError> {
         match self {
             Self::Direct(link) => link.write_command(payload).await,

@@ -157,6 +157,31 @@ async fn a_command_that_needs_bluetooth_itself_moves_the_agent_aside() {
     assert!(run.err.contains("let go of the Pocket"), "{}", run.err);
 }
 
+#[test]
+fn an_agent_follows_the_config_but_not_over_a_flag() {
+    let env = env();
+    let path = env.vars.config_path().unwrap();
+    let write = |key: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!("[device]\naddress = \"A\"\nsession_key = \"{key}\"\n"),
+        )
+        .unwrap();
+    };
+    let source = |key: Option<&str>| {
+        crate::credential_source(env.vars.clone(), path.clone(), None, key.map(Into::into))
+    };
+    let (follows, fixed) = (source(None), source(Some("FLAGKEY000000000")));
+    write("FIRSTKEY00000000");
+    assert_eq!(follows.read().unwrap().key.expose(), "FIRSTKEY00000000");
+    write("OTHERKEY00000000");
+    assert_eq!(follows.read().unwrap().key.expose(), "OTHERKEY00000000");
+    assert_eq!(fixed.read().unwrap().key.expose(), "FLAGKEY000000000");
+    std::fs::write(&path, "[device\n").unwrap();
+    assert!(follows.read().is_none(), "a broken file changes nothing");
+}
+
 #[tokio::test(start_paused = true)]
 async fn agent_run_downloads_and_reports_until_interrupted() {
     let mut env =

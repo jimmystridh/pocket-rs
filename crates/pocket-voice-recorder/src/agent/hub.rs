@@ -22,6 +22,10 @@ use crate::link::{Link, LinkEvent, LinkEvents, Transport};
 use crate::protocol::{Command, Message, split_messages};
 use crate::types::{Advertisement, SessionKey, same_address};
 
+/// `MCU&STE&2`: a recording is paused. A client that connects meanwhile is told of the
+/// recording as if it ran, and of the pause only when it asks.
+const PAUSED: i64 = 2;
+
 /// How a virtual connection takes its turn with the device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnMode {
@@ -59,9 +63,21 @@ struct Up<L> {
     advertisement: Advertisement,
 }
 
+/// Which device the hub connects to, and the key it accepts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credentials {
+    /// The device's address.
+    pub address: String,
+    /// Its session key.
+    pub key: SessionKey,
+}
+
 #[derive(Debug)]
 struct State<L> {
+    credentials: Credentials,
     up: Option<Up<L>>,
+    /// The latest connection that ended.
+    ended: Option<u64>,
     subscribers: Vec<(u64, mpsc::UnboundedSender<LinkEvent>)>,
     next_id: u64,
     generation: u64,
@@ -69,11 +85,31 @@ struct State<L> {
     key_answer: Option<oneshot::Sender<bool>>,
 }
 
+/// A connection being authenticated, disconnected if that is given up on: the device
+/// takes one connection at a time.
+struct Unshared<L: Link>(Option<Arc<L>>);
+
+impl<L: Link> Unshared<L> {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl<L: Link> Drop for Unshared<L> {
+    fn drop(&mut self) {
+        if let Some(link) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                let _ = link.disconnect().await;
+            });
+        }
+    }
+}
+
 /// The shared connection.
 #[derive(Debug)]
 pub struct Hub<L: Link> {
-    address: String,
-    key: SessionKey,
     state: Mutex<State<L>>,
     turn: Arc<tokio::sync::Mutex<()>>,
     /// Bumped whenever the connection comes up or goes.
@@ -84,10 +120,13 @@ impl<L: Link> Hub<L> {
     /// A hub for the device at `address`, which accepts `key`.
     pub fn new(address: impl Into<String>, key: SessionKey) -> Arc<Self> {
         Arc::new(Self {
-            address: address.into(),
-            key,
             state: Mutex::new(State {
+                credentials: Credentials {
+                    address: address.into(),
+                    key,
+                },
                 up: None,
+                ended: None,
                 subscribers: Vec::new(),
                 next_id: 0,
                 generation: 0,
@@ -105,9 +144,14 @@ impl<L: Link> Hub<L> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The device's address.
-    pub fn address(&self) -> &str {
-        &self.address
+    /// The device and its key.
+    pub fn credentials(&self) -> Credentials {
+        self.state().credentials.clone()
+    }
+
+    /// Changes the device or its key, from the next connection on.
+    pub fn set_credentials(&self, credentials: Credentials) {
+        self.state().credentials = credentials;
     }
 
     /// Whether the device is connected and authenticated.
@@ -125,6 +169,8 @@ impl<L: Link> Hub<L> {
         reply_timeout: Duration,
     ) -> Result<()> {
         let link = Arc::new(link);
+        let unshared = Unshared(Some(Arc::clone(&link)));
+        let key = self.credentials().key;
         let (answer_tx, answer_rx) = oneshot::channel();
         let generation = {
             let mut state = self.state();
@@ -135,7 +181,7 @@ impl<L: Link> Hub<L> {
         };
         tokio::spawn(Arc::clone(self).pump(events, generation));
         let login = async {
-            link.write_command(&Command::SessionKey(self.key.clone()).encode())
+            link.write_command(&Command::SessionKey(key).encode())
                 .await?;
             match tokio::time::timeout(reply_timeout, answer_rx).await {
                 Ok(Ok(true)) => Ok(()),
@@ -150,13 +196,15 @@ impl<L: Link> Hub<L> {
             login.await?;
             link.set_audio_subscription(true).await.map_err(Error::from)
         };
-        if let Err(error) = subscribed.await {
+        let subscribed = subscribed.await;
+        unshared.disarm();
+        if let Err(error) = subscribed {
             let _ = link.disconnect().await;
             self.state().key_answer = None;
             return Err(error);
         }
         let mut state = self.state();
-        if state.generation != generation {
+        if state.generation != generation || state.ended == Some(generation) {
             return Err(Error::Disconnected);
         }
         state.up = Some(Up {
@@ -213,7 +261,7 @@ impl<L: Link> Hub<L> {
                         since: Some(Instant::now()),
                     });
                 }
-                Message::RecordingPaused => {
+                Message::RecordingPaused | Message::State(PAUSED) => {
                     if let Some(running) = &mut state.running {
                         running.seconds = running.seconds_now();
                         running.since = None;
@@ -245,6 +293,7 @@ impl<L: Link> Hub<L> {
         if state.generation != generation {
             return;
         }
+        state.ended = Some(generation);
         if state.up.take().is_some() {
             tracing::info!("the Pocket disconnected");
         }
@@ -356,7 +405,7 @@ impl<L: Link> VirtualLink<L> {
     }
 
     fn login(&self, key: &[u8]) {
-        if key == self.hub.key.expose().as_bytes() {
+        if key == self.hub.credentials().key.expose().as_bytes() {
             self.answer("MCU&SK&OK");
             if let Some(running) = self.hub.running() {
                 self.answer(&format!(
@@ -381,6 +430,22 @@ impl<L: Link> VirtualLink<L> {
 }
 
 impl<L: Link> Link for VirtualLink<L> {
+    /// Takes the device until this disconnects. A [`TurnMode::PerWrite`] connection
+    /// takes it for each write instead.
+    async fn take_turn(&self) -> std::result::Result<(), LinkError> {
+        if self.mode == TurnMode::Span {
+            let mut turn = self.turn.lock().await;
+            if turn.is_none() {
+                *turn = Some(Arc::clone(&self.hub.turn).lock_owned().await);
+            }
+        }
+        if self.hub.is_current(self.generation) {
+            Ok(())
+        } else {
+            Err(LinkError::new("not connected"))
+        }
+    }
+
     async fn write_command(&self, payload: &[u8]) -> std::result::Result<(), LinkError> {
         if let Some(key) = payload.strip_prefix(b"APP&SK&") {
             self.login(key);
@@ -392,10 +457,7 @@ impl<L: Link> Link for VirtualLink<L> {
                 self.write(payload).await
             }
             TurnMode::Span => {
-                let mut turn = self.turn.lock().await;
-                if turn.is_none() {
-                    *turn = Some(Arc::clone(&self.hub.turn).lock_owned().await);
-                }
+                self.take_turn().await?;
                 self.write(payload).await
             }
         }
@@ -457,7 +519,7 @@ impl<L: Link> Transport for HubTransport<L> {
     }
 
     async fn find(&self, address: &str, timeout: Duration) -> Result<Option<Advertisement>> {
-        if !same_address(address, &self.hub.address) {
+        if !same_address(address, &self.hub.credentials().address) {
             return Ok(None);
         }
         self.hub.wait_up(timeout).await;
@@ -472,7 +534,9 @@ impl<L: Link> Transport for HubTransport<L> {
         let not_found = || Error::DeviceNotFound {
             address: address.to_owned(),
         };
-        if !same_address(address, &self.hub.address) || !self.hub.wait_up(timeout).await {
+        if !same_address(address, &self.hub.credentials().address)
+            || !self.hub.wait_up(timeout).await
+        {
             return Err(not_found());
         }
         self.hub.open(TurnMode::Span).ok_or_else(not_found)

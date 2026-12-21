@@ -415,3 +415,287 @@ async fn it_holds_the_device_lock_only_while_it_works_the_device() {
     drop(lease);
     agent.until("back", connected).await;
 }
+
+fn rec(name: &str, seconds: u32) -> Recording {
+    Recording::new(
+        crate::types::RecordingId::parse("2026-12-01", name).unwrap(),
+        seconds,
+    )
+}
+
+fn downloading(status: &AgentStatus) -> bool {
+    matches!(status.work, Work::Downloading { received, .. } if received > 0)
+}
+
+async fn released_within(agent: &mut Running, limit: Duration) {
+    let asked = Instant::now();
+    agent.handle.release();
+    agent
+        .until("released", |s| s.link == LinkStatus::Released)
+        .await;
+    assert!(asked.elapsed() < limit, "took {:?}", asked.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_lets_go_at_once_though_a_refresh_waits_for_a_download() {
+    let sim = SimulatedPocket::new().with_recording("2026-12-01", "20261201093000", 1800);
+    let mut agent = start(&sim, |_| {});
+    agent.until("downloading", downloading).await;
+    agent.handle.refresh();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    released_within(&mut agent, Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_lets_go_at_once_while_connecting() {
+    let sim = SimulatedPocket::new();
+    sim.faults(|f| f.connect_delay = Duration::from_secs(60));
+    let mut agent = start(&sim, |_| {});
+    agent
+        .until("connecting", |s| s.link == LinkStatus::Connecting)
+        .await;
+    released_within(&mut agent, Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(!sim.is_connected(), "the attempt given up on connected");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recording_is_told_of_as_soon_as_it_is_saved() {
+    let sim = SimulatedPocket::new()
+        .with_recording("2026-12-01", "20261201093000", 3)
+        .with_recording("2026-12-01", "20261201103000", 1800);
+    let mut agent = start(&sim, |_| {});
+    let saved = agent.event(|e| matches!(e, AgentEvent::Saved { .. })).await;
+    assert!(matches!(saved, AgentEvent::Saved { name, .. } if name == "20261201093000"));
+    assert!(
+        agent.status.borrow().work != Work::Idle,
+        "the rest is still being downloaded"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_key_is_told_once_and_a_new_one_taken_up() {
+    let sim = SimulatedPocket::new().with_key("OTHERKEY00000000");
+    let configured = Arc::new(Mutex::new(SimulatedPocket::KEY.to_owned()));
+    let source = Arc::clone(&configured);
+    let mut agent = start(&sim, |c| {
+        c.credentials = Some(CredentialSource::new(move || {
+            Some(Credentials {
+                address: SimulatedPocket::ADDRESS.into(),
+                key: source.lock().unwrap().parse().unwrap(),
+            })
+        }));
+    });
+    agent
+        .until("refused", |s| s.link == LinkStatus::KeyRefused)
+        .await;
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    let mut told = 0;
+    while let Ok(event) = agent.events.try_recv() {
+        told += u32::from(matches!(event, AgentEvent::Problem(_)));
+    }
+    assert_eq!(told, 1);
+
+    *configured.lock().unwrap() = "OTHERKEY00000000".into();
+    agent.synced().await;
+    let pocket = agent.handle.pocket().await.unwrap();
+    pocket.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_paused_recording_is_still_paused_after_a_reconnect() {
+    let sim = SimulatedPocket::new();
+    sim.set_clock(Timestamp::now());
+    let mut agent = start(&sim, |_| {});
+    agent.synced().await;
+    sim.press_record();
+    agent.until("recording", |s| s.recording.is_some()).await;
+    sim.press_pause();
+    let paused = |s: &AgentStatus| s.recording.as_ref().is_some_and(|r| r.paused);
+    agent.until("paused", paused).await;
+    sim.drop_link();
+    agent.until("gone", |s| !connected(s)).await;
+    agent.until("back", |s| connected(s) && paused(s)).await;
+    sim.press_pause();
+    agent.until("resumed", |s| !paused(s)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_live_copy_kept_after_a_failed_download_is_whole() {
+    for run in 0..40u64 {
+        let sim = SimulatedPocket::new();
+        sim.set_clock(Timestamp::now());
+        let mut agent = start(&sim, |_| {});
+        agent.synced().await;
+        sim.faults(|f| f.stall_after.extend([10; 3]));
+        sim.press_record();
+        let recording = agent
+            .until("recording", |s| s.recording.is_some())
+            .await
+            .recording
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(400 + run * 13)).await;
+        let (_, whole) = sim.current_recording().unwrap();
+        sim.press_record();
+        agent.event(|e| matches!(e, AgentEvent::Problem(_))).await;
+        assert_eq!(
+            std::fs::read(recording.live_path.unwrap()).unwrap(),
+            whole,
+            "run {run}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_is_told_to_let_go_or_quit_in_any_state() {
+    let sim = SimulatedPocket::new();
+    sim.set_advertising(false);
+    let mut agent = start(&sim, |_| {});
+    agent
+        .until("searching", |s| {
+            matches!(s.link, LinkStatus::Searching { .. })
+        })
+        .await;
+    let first = agent.handle.lease();
+    agent
+        .until("leased", |s| s.link == LinkStatus::Released)
+        .await;
+    let second = agent.handle.lease();
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(agent.status.borrow().link, LinkStatus::Released);
+    agent.handle.release();
+    drop(second);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(
+        agent.status.borrow().link,
+        LinkStatus::Released,
+        "a release made during a lease outlasts it"
+    );
+
+    let _lease = agent.handle.lease();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let shared = Arc::downgrade(&agent.handle.shared);
+    let running = shared.strong_count();
+    agent.handle.quit();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(shared.strong_count() < running, "it never quit");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_device_that_stops_answering_is_connected_to_again() {
+    let sim = SimulatedPocket::new();
+    let mut agent = start(&sim, |_| {});
+    let LinkStatus::Connected { since } = agent.synced().await.link else {
+        panic!("connected");
+    };
+    sim.faults(|f| f.mute = true);
+    agent.until("given up on", |s| !connected(s)).await;
+    let seen_at = agent.status.borrow().device.as_ref().unwrap().seen_at;
+    assert!(seen_at >= since, "seen until the link ended");
+    sim.faults(|f| f.mute = false);
+    agent.until("back", connected).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeats_do_not_pile_up_behind_a_download() {
+    let sim = SimulatedPocket::new().with_recording("2026-12-01", "20261201093000", 1800);
+    let mut agent = start(&sim, |c| c.heartbeat = Duration::from_secs(1));
+    agent.until("downloading", downloading).await;
+    let asked = |sim: &SimulatedPocket| sim.commands().iter().filter(|c| *c == "APP&BAT").count();
+    let before = asked(&sim);
+    let started = Instant::now();
+    agent
+        .until("downloaded", |s| {
+            !matches!(s.work, Work::Downloading { .. })
+        })
+        .await;
+    assert!(started.elapsed() > Duration::from_secs(20));
+    assert!(asked(&sim) <= before + 2, "{} more", asked(&sim) - before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bluetooth_being_off_is_not_the_device_being_away() {
+    let sim = SimulatedPocket::new();
+    sim.faults(|f| f.adapter_off = true);
+    let mut agent = start(&sim, |_| {});
+    agent
+        .until("unavailable", |s| {
+            matches!(s.link, LinkStatus::Unavailable { .. })
+        })
+        .await;
+    sim.faults(|f| f.adapter_off = false);
+    agent.synced().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_low_battery_is_not_told_again_on_every_connection() {
+    let sim = SimulatedPocket::new().with_battery(14);
+    let mut agent = start(&sim, |_| {});
+    agent
+        .event(|e| matches!(e, AgentEvent::LowBattery(_)))
+        .await;
+    agent.synced().await;
+    sim.drop_link();
+    agent.until("gone", |s| !connected(s)).await;
+    agent.until("back", connected).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    while let Ok(event) = agent.events.try_recv() {
+        assert!(!matches!(event, AgentEvent::LowBattery(_)), "told again");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_clients_answer_is_not_taken_for_ones_own() {
+    let sim = SimulatedPocket::new()
+        .with_recording("2026-12-01", "20261201093000", 1)
+        .with_recording("2026-12-02", "20261202093000", 1);
+    let mut agent = start(&sim, |_| {});
+    agent.synced().await;
+    let first = agent.handle.pocket().await.unwrap();
+    first.battery().await.unwrap();
+    let second = agent.handle.pocket().await.unwrap();
+    let listing = tokio::spawn(async move { second.list_dates().await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    sim.faults(|f| f.truncated_dates = 1);
+    first.list_dates().await.unwrap();
+    first.close().await;
+    assert_eq!(listing.await.unwrap().len(), 2);
+    let asked = sim
+        .commands()
+        .iter()
+        .rev()
+        .take_while(|c| *c != "APP&BAT")
+        .filter(|c| *c == "APP&LIST_DIRS")
+        .count();
+    assert_eq!(asked, 2, "each asked for itself");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_download_after_one_given_up_on_is_its_own() {
+    let sim = SimulatedPocket::new();
+    let mut agent = start(&sim, |_| {});
+    agent.synced().await;
+    let wanted = [vec![0xff, 0xf3], vec![0xbb; 40_000]].concat();
+    sim.add_recording(
+        "2026-12-01",
+        "20261201093000",
+        [vec![0xff, 0xf3], vec![0xaa; 400_000]].concat(),
+    );
+    sim.add_recording("2026-12-01", "20261201103000", wanted.clone());
+    for run in 0..10 {
+        let first = agent.handle.pocket().await.unwrap();
+        let long = rec("20261201093000", 100);
+        let _ = tokio::time::timeout(
+            Duration::from_millis(500 + run * 7),
+            first.download_ble(&long, |_| {}),
+        )
+        .await;
+        first.close().await;
+        let second = agent.handle.pocket().await.unwrap();
+        let short = rec("20261201103000", 10);
+        let got = second.download_ble(&short, |_| {}).await.unwrap();
+        second.close().await;
+        assert!(got.data == wanted, "run {run}");
+    }
+}

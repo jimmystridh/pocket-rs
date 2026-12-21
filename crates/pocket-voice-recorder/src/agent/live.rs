@@ -6,6 +6,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::types::is_safe_id;
+
 /// Where the live copy of `name` is written in `dir`.
 pub(crate) fn path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.mp3"))
@@ -44,6 +46,14 @@ impl LiveCopy {
     /// connection dropped. Returns its path, or `None` if it cannot be written.
     pub(crate) fn open(&mut self, name: &str, append: bool) -> Option<PathBuf> {
         self.close();
+        self.len = 0;
+        if !is_safe_id(name) {
+            tracing::warn!(
+                name,
+                "no live copy: the recording's name cannot name a file"
+            );
+            return None;
+        }
         let path = path(&self.dir, name);
         let opened = fs::create_dir_all(&self.dir).and_then(|()| {
             OpenOptions::new()
@@ -93,6 +103,17 @@ impl LiveCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_leads_out_of_the_folder_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.mp3");
+        fs::write(&outside, b"precious").unwrap();
+        let mut copy = LiveCopy::new(dir.path().join("live"));
+        assert_eq!(copy.open("../outside", false), None);
+        copy.write(b"audio");
+        assert_eq!(fs::read(&outside).unwrap(), b"precious");
+    }
 
     #[test]
     fn a_copy_is_written_continued_and_removed() {

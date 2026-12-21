@@ -14,7 +14,7 @@ use pocket_voice_recorder::{DeviceEvent, Mode};
 use super::record::{clock, describe, event_json};
 use crate::cli::{AgentCommand, AgentRunArgs};
 use crate::ui::{Style, bytes};
-use crate::{Ctx, Platform, Ui};
+use crate::{Ctx, Platform, Ui, credential_source};
 
 pub async fn run<P: Platform>(ctx: &mut Ctx<'_, P>, command: AgentCommand) -> Result<()> {
     match command {
@@ -37,6 +37,12 @@ async fn serve<P: Platform>(ctx: &mut Ctx<'_, P>, args: &AgentRunArgs) -> Result
     let mut config = AgentConfig::new(address.clone(), key, store, live_dir);
     config.delete_after = args.delete_after;
     config.lock_path = Some(lock_path);
+    config.credentials = Some(credential_source(
+        ctx.vars.clone(),
+        ctx.file.path().to_owned(),
+        ctx.global.address.clone(),
+        ctx.global.key.clone(),
+    ));
     let ui = ctx.ui.clone();
     ui.line(ui.paint(format!("Agent for {address}"), Style::Bold));
     ui.line(format!("  Output:   {}", config.store.root().display()));
@@ -120,6 +126,7 @@ fn show_link(ui: &Ui, link: &LinkStatus) {
         LinkStatus::Released => "let go of the device".to_owned(),
         LinkStatus::KeyRefused => "the device refused the session key".to_owned(),
         LinkStatus::Busy { holder } => format!("waiting: {holder} is using the device"),
+        LinkStatus::Unavailable { reason } => format!("cannot look for the device: {reason}"),
         other => format!("{other:?}"),
     };
     ui.line(format!("[{}] {text}", now()));
@@ -240,6 +247,7 @@ fn link_label(link: &LinkStatus, now: Timestamp) -> String {
         LinkStatus::Released => "let go (`pocket agent reconnect` takes it back)".to_owned(),
         LinkStatus::KeyRefused => "the device refused the session key".to_owned(),
         LinkStatus::Busy { holder } => format!("waiting for {holder}"),
+        LinkStatus::Unavailable { reason } => reason.clone(),
         other => format!("{other:?}"),
     }
 }

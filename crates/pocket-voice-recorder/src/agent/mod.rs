@@ -17,9 +17,11 @@ mod live;
 #[cfg(unix)]
 pub mod socket;
 
+use std::fmt;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -29,16 +31,16 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::cleanup::{CleanupOptions, delete_recordings, find_downloaded};
-use crate::download::FetchOptions;
+use crate::download::{FetchEvent, FetchOptions};
 use crate::error::{Error, Result};
 use crate::link::{Link, Transport};
 use crate::lock::DeviceLock;
-use crate::recording::{DeviceEvent, LivePacket};
-use crate::session::{Connection, Mark, Pocket, Timing};
-use crate::store::Store;
+use crate::recording::{DeviceEvent, LiveAudio, LivePacket};
+use crate::session::{Connection, DeviceStatus, Mark, Pocket, Timing};
+use crate::store::{Saved, Store};
 use crate::sync::{Plan, Selection, SyncEvent, download_each};
 use crate::types::{DeviceState, Mode, Recording, RecordingName, SessionKey};
-use hub::{Hub, HubTransport, TurnMode, VirtualLink};
+use hub::{Credentials, Hub, HubTransport, TurnMode, VirtualLink};
 use live::LiveCopy;
 
 /// When to look for the device again after it was not found or the link dropped.
@@ -82,13 +84,38 @@ impl Retry {
     }
 }
 
+/// Where the agent reads the device's address and key again before each look for it, so
+/// that a pairing made meanwhile takes effect.
+#[derive(Clone)]
+pub struct CredentialSource(Arc<dyn Fn() -> Option<Credentials> + Send + Sync>);
+
+impl CredentialSource {
+    /// Reads them with `read`, which gives `None` to leave them as they are.
+    pub fn new(read: impl Fn() -> Option<Credentials> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(read))
+    }
+
+    /// What they are now.
+    pub fn read(&self) -> Option<Credentials> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for CredentialSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CredentialSource")
+    }
+}
+
 /// What the agent works with.
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
-    /// The device's address.
+    /// The device's address, to begin with.
     pub address: String,
-    /// Its session key.
+    /// Its session key, to begin with.
     pub key: SessionKey,
+    /// Where to read both again.
+    pub credentials: Option<CredentialSource>,
     /// Where recordings are saved.
     pub store: Store,
     /// Where live copies are written while recordings are made.
@@ -125,6 +152,7 @@ impl AgentConfig {
         Self {
             address: address.into(),
             key,
+            credentials: None,
             store,
             live_dir,
             delete_after: false,
@@ -145,7 +173,7 @@ impl AgentConfig {
 #[serde(tag = "state", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LinkStatus {
-    /// Not tried yet.
+    /// About to look for the device.
     #[default]
     Starting,
     /// Not found; looking again at `next_try_at`.
@@ -169,12 +197,17 @@ pub enum LinkStatus {
         /// Who, as its lock says.
         holder: String,
     },
+    /// This machine's Bluetooth cannot be used, e.g. because it is off.
+    Unavailable {
+        /// Why.
+        reason: String,
+    },
 }
 
 /// What the device last reported.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
-    /// When it was last connected.
+    /// When it was last connected: since this moment, if it is.
     pub seen_at: Timestamp,
     /// Battery, percent.
     pub battery: Option<u8>,
@@ -350,6 +383,8 @@ struct Shared<L: Link> {
     events: broadcast::Sender<AgentEvent>,
     control: mpsc::UnboundedSender<Control>,
     delete_after: AtomicBool,
+    /// The lowest battery level warned of, until it is charged.
+    low_battery_told: Mutex<Option<u8>>,
 }
 
 impl<L: Link> Shared<L> {
@@ -363,6 +398,50 @@ impl<L: Link> Shared<L> {
 
     fn tell(&self, event: AgentEvent) {
         let _ = self.events.send(event);
+    }
+
+    /// Tells of a saved recording at once: it is not found new again if the sync ends early.
+    fn saved(&self, saved: &Saved) {
+        let name = saved
+            .path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if saved.sidecar.verified {
+            live::remove(&self.config.live_dir, &name);
+        }
+        self.tell(AgentEvent::Saved {
+            name,
+            path: saved.path.clone(),
+            duration_s: saved.sidecar.duration_s,
+            verified: saved.sidecar.verified,
+        });
+    }
+
+    fn download_failed(&self, recording: &Recording, error: &Error) {
+        let kept = live::path(&self.config.live_dir, recording.id.name.as_str());
+        let note = if kept.exists() {
+            format!("; its live copy is kept at {}", kept.display())
+        } else {
+            String::new()
+        };
+        self.tell(AgentEvent::Problem(format!(
+            "downloading {} failed: {error}{note}",
+            recording.id
+        )));
+    }
+
+    fn read_credentials(&self) {
+        if let Some(credentials) = self
+            .config
+            .credentials
+            .as_ref()
+            .and_then(CredentialSource::read)
+            && credentials != self.hub.credentials()
+        {
+            tracing::info!("the Pocket's address or key changed");
+            self.hub.set_credentials(credentials);
+        }
     }
 
     fn device(&self, change: impl FnOnce(&mut DeviceInfo)) {
@@ -402,7 +481,12 @@ impl<L: Link> AgentHandle<L> {
         self.shared.events.subscribe()
     }
 
-    /// The agent's configuration.
+    /// The device the agent connects to, and its key.
+    pub fn credentials(&self) -> Credentials {
+        self.shared.hub.credentials()
+    }
+
+    /// The agent's configuration, as it started.
     pub fn config(&self) -> &AgentConfig {
         &self.shared.config
     }
@@ -430,12 +514,12 @@ impl<L: Link> AgentHandle<L> {
     /// An authenticated session through the agent's connection. It holds the device
     /// from its first command until it is closed, so close it promptly.
     pub async fn pocket(&self) -> Result<Pocket<VirtualLink<L>>> {
-        let config = &self.shared.config;
+        let Credentials { address, key } = self.credentials();
         Pocket::connect_with(
             &self.transport(),
-            &config.address,
-            &config.key,
-            config.timing.clone(),
+            &address,
+            &key,
+            self.shared.config.timing.clone(),
         )
         .await
     }
@@ -490,20 +574,55 @@ pub struct Lease {
     _guard: oneshot::Sender<()>,
 }
 
-/// How a look for the device went.
+/// How a look for the device ended.
 enum Attempt {
-    Ended(Ended),
+    /// It was connected until the link was lost.
+    Lost {
+        recording: bool,
+    },
+    /// The agent was told something that ends it, connected or not. `None` is that every
+    /// handle is gone.
+    Told(Option<Control>),
     NotReached,
+    Unavailable(String),
     Refused,
     Busy(String),
 }
 
-/// Why a connection ended.
-enum Ended {
-    Lost { recording: bool },
-    Released,
-    Lease(oneshot::Receiver<()>),
-    Quit,
+/// What keeps the agent away from the device.
+#[derive(Default)]
+struct Away {
+    released: bool,
+    leases: Vec<oneshot::Receiver<()>>,
+}
+
+impl Away {
+    fn is_away(&self) -> bool {
+        self.released || !self.leases.is_empty()
+    }
+
+    /// Notes what the agent was told; breaks if that is to quit.
+    fn take(&mut self, control: Option<Control>) -> ControlFlow<()> {
+        match control {
+            Some(Control::Release) => self.released = true,
+            Some(Control::Reconnect) => self.released = false,
+            Some(Control::Lease(until)) => self.leases.push(until),
+            Some(Control::SyncNow | Control::Refresh) => {}
+            Some(Control::Quit) | None => return ControlFlow::Break(()),
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Waits for the oldest lease to end; never, if there is none.
+    async fn lease_ended(&mut self) {
+        match self.leases.first_mut() {
+            Some(lease) => {
+                let _ = lease.await;
+                self.leases.remove(0);
+            }
+            None => std::future::pending().await,
+        }
+    }
 }
 
 /// Keeps a connection to one Pocket; see the [module docs](self).
@@ -537,6 +656,7 @@ impl<T: Transport> Agent<T> {
             events: broadcast::Sender::new(256),
             control,
             delete_after: AtomicBool::new(delete_after),
+            low_battery_told: Mutex::new(None),
         });
         let handle = AgentHandle {
             shared: Arc::clone(&shared),
@@ -556,73 +676,77 @@ impl<T: Transport> Agent<T> {
         let retry = self.shared.config.retry.clone();
         let mut gone_since: Option<Instant> = None;
         let mut recording_dropped = false;
-        let mut released = false;
+        let mut refusal_told = false;
+        let mut away = Away::default();
         loop {
-            if released {
-                match self.control.recv().await {
-                    Some(Control::Reconnect) => released = false,
-                    Some(Control::Quit) | None => return,
-                    Some(_) => continue,
+            if away.is_away() {
+                if self.stay(&mut away).await.is_break() {
+                    return;
                 }
+                gone_since = None;
+                recording_dropped = false;
             }
-            match self.attempt().await {
-                Attempt::Ended(ended) => {
+            self.shared.read_credentials();
+            let link = match self.attempt().await {
+                Attempt::Lost { recording } => {
                     gone_since = None;
-                    match ended {
-                        Ended::Lost { recording } => recording_dropped = recording,
-                        Ended::Released => {
-                            self.shared.update(|s| s.link = LinkStatus::Released);
-                            released = true;
-                            continue;
-                        }
-                        Ended::Lease(until) => {
-                            self.shared.update(|s| s.link = LinkStatus::Released);
-                            let _ = until.await;
-                            continue;
-                        }
-                        Ended::Quit => return,
+                    recording_dropped = recording;
+                    refusal_told = false;
+                    None
+                }
+                Attempt::Told(control) => {
+                    if away.take(control).is_break() {
+                        return;
                     }
+                    continue;
                 }
                 Attempt::Refused => {
-                    self.shared.update(|s| s.link = LinkStatus::KeyRefused);
-                    self.shared.tell(AgentEvent::Problem(
-                        "the Pocket refused the session key; run `pocket setup` or `pocket pair`"
-                            .into(),
-                    ));
+                    if !std::mem::replace(&mut refusal_told, true) {
+                        self.shared.tell(AgentEvent::Problem(
+                            "the Pocket refused the session key; run `pocket setup` or \
+                             `pocket pair`"
+                                .into(),
+                        ));
+                    }
+                    Some(LinkStatus::KeyRefused)
                 }
-                Attempt::Busy(holder) => {
-                    self.shared.update(|s| s.link = LinkStatus::Busy { holder });
-                }
-                Attempt::NotReached => {}
-            }
+                Attempt::Busy(holder) => Some(LinkStatus::Busy { holder }),
+                Attempt::Unavailable(reason) => Some(LinkStatus::Unavailable { reason }),
+                Attempt::NotReached => None,
+            };
             let gone = gone_since.get_or_insert_with(Instant::now).elapsed();
             let delay = retry.delay(gone, recording_dropped);
-            if !matches!(
-                self.shared.status.borrow().link,
-                LinkStatus::KeyRefused | LinkStatus::Busy { .. }
-            ) {
-                let next_try_at = Timestamp::now()
+            let link = link.unwrap_or_else(|| LinkStatus::Searching {
+                next_try_at: Timestamp::now()
                     .checked_add(delay)
-                    .unwrap_or_else(|_| Timestamp::now());
-                self.shared
-                    .update(|s| s.link = LinkStatus::Searching { next_try_at });
-            }
+                    .unwrap_or_else(|_| Timestamp::now()),
+            });
+            self.shared.update(|s| s.link = link);
             tokio::select! {
                 () = tokio::time::sleep(delay) => {}
-                control = self.control.recv() => match control {
-                    // Sync now, refresh and reconnect all mean: look for it now.
-                    Some(Control::Reconnect | Control::SyncNow | Control::Refresh) => {}
-                    Some(Control::Release) => {
-                        released = true;
-                        self.shared.update(|s| s.link = LinkStatus::Released);
-                    }
-                    Some(Control::Lease(until)) => {
-                        let _ = until.await;
-                    }
-                    Some(Control::Quit) | None => return,
+                // Sync now, refresh and reconnect all mean: look for it now.
+                control = self.control.recv() => if away.take(control).is_break() {
+                    return;
                 },
             }
         }
+    }
+
+    /// Leaves the device alone until nothing keeps the agent away from it any more.
+    async fn stay(&mut self, away: &mut Away) -> ControlFlow<()> {
+        self.shared.update(|s| {
+            s.link = LinkStatus::Released;
+            s.recording = None;
+        });
+        while away.is_away() {
+            tokio::select! {
+                control = self.control.recv() => away.take(control)?,
+                () = away.lease_ended() => {}
+            }
+        }
+        // A client that asks for a lease now has to wait for it again.
+        self.shared.update(|s| s.link = LinkStatus::Starting);
+        ControlFlow::Continue(())
     }
 
     /// One look for the device, and following it if found, with the device lock held.
@@ -641,9 +765,23 @@ impl<T: Transport> Agent<T> {
             }
             None => None,
         };
-        match self.connect_once().await {
-            Ok(()) => Attempt::Ended(self.connected().await),
+        let connected = {
+            let connecting = connect(&self.transport, &self.shared);
+            tokio::pin!(connecting);
+            loop {
+                tokio::select! {
+                    connected = &mut connecting => break connected,
+                    control = self.control.recv() => match control {
+                        Some(Control::Reconnect | Control::SyncNow | Control::Refresh) => {}
+                        other => return Attempt::Told(other),
+                    },
+                }
+            }
+        };
+        match connected {
+            Ok(()) => self.connected().await,
             Err(Error::KeyRejected) => Attempt::Refused,
+            Err(Error::NoAdapter(reason)) => Attempt::Unavailable(reason),
             Err(error) => {
                 tracing::debug!(%error, "the Pocket was not reached");
                 Attempt::NotReached
@@ -651,46 +789,22 @@ impl<T: Transport> Agent<T> {
         }
     }
 
-    async fn connect_once(&mut self) -> Result<()> {
-        let config = &self.shared.config;
-        let Some(advertisement) = self
-            .transport
-            .find(&config.address, config.find_timeout)
-            .await?
-        else {
-            return Err(Error::DeviceNotFound {
-                address: config.address.clone(),
-            });
-        };
-        self.shared.update(|s| s.link = LinkStatus::Connecting);
-        let (link, events) = self
-            .transport
-            .connect(&config.address, config.timing.connect)
-            .await?;
-        self.shared
-            .hub
-            .attach(link, events, advertisement, config.timing.reply)
-            .await?;
-        tracing::info!("connected to the Pocket");
-        Ok(())
-    }
-
     /// Follows the device until the connection ends.
-    async fn connected(&mut self) -> Ended {
+    async fn connected(&mut self) -> Attempt {
         let shared = Arc::clone(&self.shared);
         let config = &shared.config;
         let Some((link, events)) = shared.hub.open(TurnMode::PerWrite) else {
-            return Ended::Lost { recording: false };
+            return Attempt::Lost { recording: false };
         };
         let monitor = match Connection::from_link(link, events, config.timing.clone())
-            .authenticate(&config.key)
+            .authenticate(&shared.hub.credentials().key)
             .await
         {
             Ok(monitor) => monitor,
             Err(error) => {
                 tracing::warn!(%error, "the agent's own session failed");
                 shared.hub.detach().await;
-                return Ended::Lost { recording: false };
+                return Attempt::Lost { recording: false };
             }
         };
         let mut events = monitor.events_since(Mark::START);
@@ -710,15 +824,17 @@ impl<T: Transport> Agent<T> {
         let mut session = Session {
             shared: Arc::clone(&shared),
             live: LiveCopy::new(config.live_dir.clone()),
-            low_battery_told: None,
             sync: None,
             sync_again: false,
+            first_sync_due: true,
             last_live_update: Instant::now(),
+            unanswered: 0,
         };
-        let idle = session.refresh(&monitor).await;
-        if idle {
-            session.start_sync();
-        }
+        // Everything asked of the device waits for its turn, which a client can hold for
+        // as long as a download takes, so nothing in this loop waits for an answer.
+        let mut asking: Option<JoinHandle<Answers>> = Some(tokio::spawn(ask(monitor.clone())));
+        let mut ask_again = false;
+        let mut beating: Option<JoinHandle<Result<u8>>> = None;
         let mut heartbeat =
             tokio::time::interval_at(Instant::now() + config.heartbeat, config.heartbeat);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -726,23 +842,40 @@ impl<T: Transport> Agent<T> {
         let ended = loop {
             tokio::select! {
                 event = events.next() => match event {
-                    Some(event) => session.on_event(event, &monitor),
-                    None => break Ended::Lost { recording: session.recording() },
+                    Some(event) => session.on_event(event, &monitor, live.as_mut()),
+                    None => break Attempt::Lost { recording: session.recording() },
                 },
-                packet = async { live.as_mut()?.next().await }, if live.is_some() => match packet {
-                    Some(LivePacket::Audio(bytes)) => session.on_audio(&bytes),
-                    Some(LivePacket::Missed(packets)) => {
-                        tracing::warn!(packets, "live audio was not read in time");
-                        session.mark_partial();
+                packet = async { live.as_mut()?.next().await }, if live.is_some() => {
+                    // The packet can overtake the news that its recording started.
+                    while !session.recording()
+                        && let Some(event) = events.try_next()
+                    {
+                        session.on_event(event, &monitor, None);
                     }
-                    None => live = None,
+                    match packet {
+                        Some(packet) => session.on_live(packet),
+                        None => live = None,
+                    }
                 },
-                _ = heartbeat.tick() => {
+                _ = heartbeat.tick(), if beating.is_none() => {
                     let monitor = monitor.clone();
-                    tokio::spawn(async move { let _ = monitor.battery().await; });
+                    beating = Some(tokio::spawn(async move { monitor.battery().await }));
                 }
-                summary = async { session.sync.as_mut().expect("guarded").await }, if session.sync.is_some() => {
-                    session.sync = None;
+                beat = finished(&mut beating) => {
+                    if session.is_dead(&beat) {
+                        tracing::warn!("the Pocket stopped answering; connecting again");
+                        break Attempt::Lost { recording: session.recording() };
+                    }
+                }
+                answers = finished(&mut asking) => {
+                    if let Ok(answers) = answers {
+                        session.answered(answers);
+                    }
+                    if std::mem::take(&mut ask_again) {
+                        asking = Some(tokio::spawn(ask(monitor.clone())));
+                    }
+                }
+                summary = finished(&mut session.sync) => {
                     let failed = |error: String| SyncSummary {
                         at: Timestamp::now(), saved: 0, failed: 0, deleted: 0, error: Some(error),
                     };
@@ -754,32 +887,82 @@ impl<T: Transport> Agent<T> {
                 }
                 control = self.control.recv() => match control {
                     Some(Control::SyncNow) => session.start_sync(),
-                    Some(Control::Refresh) => {
-                        session.refresh(&monitor).await;
-                    }
+                    Some(Control::Refresh) if asking.is_some() => ask_again = true,
+                    Some(Control::Refresh) => asking = Some(tokio::spawn(ask(monitor.clone()))),
                     Some(Control::Reconnect) => {}
-                    Some(Control::Release) => break Ended::Released,
-                    Some(Control::Lease(until)) => break Ended::Lease(until),
-                    Some(Control::Quit) | None => break Ended::Quit,
+                    other => break Attempt::Told(other),
                 },
             }
         };
         if let Some(sync) = session.sync.take() {
             sync.abort();
         }
+        if let Some(asking) = asking {
+            asking.abort();
+        }
+        if let Some(beating) = beating {
+            beating.abort();
+        }
         session.live.close();
         drop(monitor);
         shared.hub.detach().await;
+        shared.device(|device| device.seen_at = Timestamp::now());
         shared.update(|s| {
             s.work = Work::Idle;
             if let Some(recording) = &mut s.recording {
                 recording.partial = true;
             }
         });
-        if !matches!(ended, Ended::Lost { recording: true }) {
+        if !matches!(ended, Attempt::Lost { recording: true }) {
             shared.update(|s| s.recording = None);
         }
         ended
+    }
+}
+
+/// Finds the device and connects the hub to it.
+async fn connect<T: Transport>(transport: &T, shared: &Shared<T::Link>) -> Result<()> {
+    let config = &shared.config;
+    let Credentials { address, .. } = shared.hub.credentials();
+    let Some(advertisement) = transport.find(&address, config.find_timeout).await? else {
+        return Err(Error::DeviceNotFound { address });
+    };
+    shared.update(|s| s.link = LinkStatus::Connecting);
+    let (link, events) = transport.connect(&address, config.timing.connect).await?;
+    shared
+        .hub
+        .attach(link, events, advertisement, config.timing.reply)
+        .await?;
+    tracing::info!("connected to the Pocket");
+    Ok(())
+}
+
+/// The outcome of the task in `slot`, which is then empty; never, while there is none.
+async fn finished<T>(
+    slot: &mut Option<JoinHandle<T>>,
+) -> std::result::Result<T, tokio::task::JoinError> {
+    match slot {
+        Some(task) => {
+            let outcome = task.await;
+            *slot = None;
+            outcome
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// What the device says about itself.
+struct Answers {
+    status: Option<DeviceStatus>,
+    usb: Option<bool>,
+    mode: Option<Mode>,
+}
+
+async fn ask<L: Link>(monitor: Pocket<VirtualLink<L>>) -> Answers {
+    Answers {
+        status: monitor.status().await.ok(),
+        usb: monitor.usb().await.ok().flatten(),
+        mode: monitor.mode().await.ok(),
     }
 }
 
@@ -787,11 +970,17 @@ impl<T: Transport> Agent<T> {
 struct Session<L: Link> {
     shared: Arc<Shared<L>>,
     live: LiveCopy,
-    low_battery_told: Option<u8>,
     sync: Option<JoinHandle<Result<SyncSummary>>>,
     sync_again: bool,
+    /// Nothing was synced on this connection yet.
+    first_sync_due: bool,
     last_live_update: Instant,
+    /// Heartbeats in a row without an answer.
+    unanswered: u32,
 }
+
+/// After this many heartbeats without an answer, the link is dead, whatever Bluetooth says.
+const UNANSWERED_LIMIT: u32 = 3;
 
 /// Warn when the battery falls to these levels.
 const LOW_BATTERY: [u8; 2] = [15, 5];
@@ -801,18 +990,16 @@ impl<L: Link> Session<L> {
         self.shared.status.borrow().recording.is_some()
     }
 
-    /// Asks the device about itself; true if it is idle.
-    async fn refresh(&mut self, monitor: &Pocket<VirtualLink<L>>) -> bool {
-        let status = monitor.status().await.ok();
-        let usb = monitor.usb().await.ok().flatten();
-        let mode = monitor.mode().await.ok();
+    /// Notes what the device said about itself, and syncs if it is idle for the first
+    /// time on this connection. Its battery and state were events too.
+    fn answered(&mut self, answers: Answers) {
+        let Answers { status, usb, mode } = answers;
         let state = status.as_ref().and_then(|s| s.state);
-        if let Some(battery) = status.as_ref().and_then(|s| s.battery) {
-            self.battery(battery);
-        }
         self.shared.device(|device| {
             if let Some(status) = &status {
-                device.firmware = status.firmware.as_ref().map(ToString::to_string);
+                if let Some(firmware) = &status.firmware {
+                    device.firmware = Some(firmware.to_string());
+                }
                 if let Some(storage) = status.storage {
                     device.free_mb = Some(storage.free_mb);
                     device.total_mb = Some(storage.total_mb);
@@ -820,15 +1007,28 @@ impl<L: Link> Session<L> {
             }
             device.usb = usb.or(device.usb);
             device.mode = mode.or(device.mode.take());
-            device.state = state.or(device.state);
         });
-        if state == Some(DeviceState::Idle) {
-            self.shared.update(|s| s.recording = None);
+        if self.first_sync_due && state == Some(DeviceState::Idle) {
+            self.start_sync();
         }
-        state == Some(DeviceState::Idle)
     }
 
-    fn on_event(&mut self, event: DeviceEvent, monitor: &Pocket<VirtualLink<L>>) {
+    /// Counts the heartbeats that went unanswered; true once that is no coincidence.
+    fn is_dead(&mut self, beat: &std::result::Result<Result<u8>, tokio::task::JoinError>) -> bool {
+        match beat {
+            Ok(Err(Error::NoReply { .. })) => self.unanswered += 1,
+            _ => self.unanswered = 0,
+        }
+        self.unanswered >= UNANSWERED_LIMIT
+    }
+
+    /// `live` has the rest of a recording that `event` ends.
+    fn on_event(
+        &mut self,
+        event: DeviceEvent,
+        monitor: &Pocket<VirtualLink<L>>,
+        live: Option<&mut LiveAudio>,
+    ) {
         self.shared.tell(AgentEvent::Device(event.clone()));
         let now = Timestamp::now();
         match event {
@@ -836,8 +1036,12 @@ impl<L: Link> Session<L> {
             DeviceEvent::Battery(percent) => self.battery(percent),
             DeviceEvent::State(state) => {
                 self.shared.device(|d| d.state = Some(state));
-                if state == DeviceState::Idle && self.recording() {
-                    self.stopped();
+                match state {
+                    DeviceState::Idle if self.recording() => self.stopped(live),
+                    // A connection that joins a paused recording is told only that it runs.
+                    DeviceState::Paused => self.set_paused(true, now),
+                    DeviceState::Recording => self.set_paused(false, now),
+                    _ => {}
                 }
             }
             DeviceEvent::RecordingStarted { name } => {
@@ -849,27 +1053,26 @@ impl<L: Link> Session<L> {
             }
             DeviceEvent::RecordingPaused => {
                 self.shared.device(|d| d.state = Some(DeviceState::Paused));
-                self.shared.update(|s| {
-                    if let Some(r) = &mut s.recording {
-                        r.elapsed_s = r.elapsed_at(now);
-                        r.as_of = now;
-                        r.paused = true;
-                    }
-                });
+                self.set_paused(true, now);
             }
             DeviceEvent::RecordingResumed => {
                 self.shared
                     .device(|d| d.state = Some(DeviceState::Recording));
-                self.shared.update(|s| {
-                    if let Some(r) = &mut s.recording {
-                        r.as_of = now;
-                        r.paused = false;
-                    }
-                });
+                self.set_paused(false, now);
             }
-            DeviceEvent::RecordingStopped => self.stopped(),
+            DeviceEvent::RecordingStopped => self.stopped(live),
             _ => {}
         }
+    }
+
+    fn set_paused(&self, paused: bool, now: Timestamp) {
+        self.shared.update(|s| {
+            if let Some(r) = s.recording.as_mut().filter(|r| r.paused != paused) {
+                r.elapsed_s = r.elapsed_at(now);
+                r.as_of = now;
+                r.paused = paused;
+            }
+        });
     }
 
     fn began(&mut self, name: String, elapsed_s: u32, joined: bool, now: Timestamp) {
@@ -890,11 +1093,24 @@ impl<L: Link> Session<L> {
         });
     }
 
-    fn stopped(&mut self) {
+    fn stopped(&mut self, mut live: Option<&mut LiveAudio>) {
+        while let Some(packet) = live.as_mut().and_then(|live| live.try_next()) {
+            self.on_live(packet);
+        }
         self.live.close();
         self.shared.device(|d| d.state = Some(DeviceState::Idle));
         self.shared.update(|s| s.recording = None);
         self.start_sync();
+    }
+
+    fn on_live(&mut self, packet: LivePacket) {
+        match packet {
+            LivePacket::Audio(bytes) => self.on_audio(&bytes),
+            LivePacket::Missed(packets) => {
+                tracing::warn!(packets, "live audio was not read in time");
+                self.mark_partial();
+            }
+        }
     }
 
     fn on_audio(&mut self, bytes: &[u8]) {
@@ -921,19 +1137,24 @@ impl<L: Link> Session<L> {
         });
     }
 
-    fn battery(&mut self, percent: u8) {
+    fn battery(&self, percent: u8) {
         self.shared.device(|d| d.battery = Some(percent));
+        let mut told = self
+            .shared
+            .low_battery_told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if percent > LOW_BATTERY[0] + 5 {
-            self.low_battery_told = None;
+            *told = None;
         }
         if let Some(level) = LOW_BATTERY
             .iter()
             .copied()
             .filter(|level| percent <= *level)
             .min()
-            && self.low_battery_told.is_none_or(|told| level < told)
+            && told.is_none_or(|told| level < told)
         {
-            self.low_battery_told = Some(level);
+            *told = Some(level);
             self.shared.tell(AgentEvent::LowBattery(percent));
         }
     }
@@ -972,6 +1193,7 @@ impl<L: Link> Session<L> {
             self.sync_again = true;
             return;
         }
+        self.first_sync_due = false;
         self.sync = Some(tokio::spawn(sync(Arc::clone(&self.shared))));
     }
 
@@ -993,14 +1215,16 @@ impl<L: Link> Session<L> {
 /// left, all through the hub.
 async fn sync<L: Link>(shared: Arc<Shared<L>>) -> Result<SyncSummary> {
     let config = &shared.config;
+    let credentials = shared.hub.credentials();
+    let Credentials { address, key } = &credentials;
     let transport = HubTransport::new(Arc::clone(&shared.hub));
     shared.update(|s| s.work = Work::Listing);
-    let recordings = list(&transport, config).await?;
+    let recordings = list(&transport, config, &credentials).await?;
     let plan = Plan::new(&config.store, recordings, &Selection::default());
     let report = download_each(
         &transport,
-        &config.address,
-        &config.key,
+        address,
+        key,
         &config.store,
         &plan.todo,
         &config.fetch,
@@ -1018,7 +1242,7 @@ async fn sync<L: Link>(shared: Arc<Shared<L>>) -> Result<SyncSummary> {
                     size: None,
                 };
             }),
-            SyncEvent::Fetch(crate::download::FetchEvent::Progress(progress)) => {
+            SyncEvent::Fetch(FetchEvent::Progress(progress)) => {
                 shared.update(|s| {
                     if let Work::Downloading { received, size, .. } = &mut s.work {
                         *received = progress.received;
@@ -1026,54 +1250,22 @@ async fn sync<L: Link>(shared: Arc<Shared<L>>) -> Result<SyncSummary> {
                     }
                 });
             }
-            _ => {}
+            SyncEvent::Fetch(_) => {}
+            SyncEvent::Saved(saved) => shared.saved(saved),
+            SyncEvent::Failed { recording, error } => shared.download_failed(recording, error),
         },
     )
     .await?;
-    for saved in &report.saved {
-        let name = saved
-            .path
-            .file_stem()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if saved.sidecar.verified {
-            live::remove(&config.live_dir, &name);
-        }
-        shared.tell(AgentEvent::Saved {
-            name,
-            path: saved.path.clone(),
-            duration_s: saved.sidecar.duration_s,
-            verified: saved.sidecar.verified,
-        });
-    }
-    for (recording, error) in &report.failed {
-        let kept = live::path(&config.live_dir, recording.id.name.as_str());
-        let note = if kept.exists() {
-            format!("; its live copy is kept at {}", kept.display())
-        } else {
-            String::new()
-        };
-        shared.tell(AgentEvent::Problem(format!(
-            "downloading {} failed: {error}{note}",
-            recording.id
-        )));
-    }
     let mut deleted = 0;
     if shared.delete_after.load(Ordering::SeqCst) && report.failed.is_empty() && !report.link_lost {
         shared.update(|s| s.work = Work::Deleting);
-        let candidates = find_downloaded(
-            &transport,
-            &config.address,
-            &config.key,
-            &config.store,
-            &config.cleanup,
-        )
-        .await?;
+        let candidates =
+            find_downloaded(&transport, address, key, &config.store, &config.cleanup).await?;
         if !candidates.deletable.is_empty() {
             let deletion = delete_recordings(
                 &transport,
-                &config.address,
-                &config.key,
+                address,
+                key,
                 &candidates.deletable,
                 &config.timing,
                 |_, _| {},
@@ -1083,14 +1275,8 @@ async fn sync<L: Link>(shared: Arc<Shared<L>>) -> Result<SyncSummary> {
         }
     }
     shared.update(|s| s.work = Work::Listing);
-    let left = list(&transport, config).await?;
-    let pocket = Pocket::connect_with(
-        &transport,
-        &config.address,
-        &config.key,
-        config.timing.clone(),
-    )
-    .await?;
+    let left = list(&transport, config, &credentials).await?;
+    let pocket = Pocket::connect_with(&transport, address, key, config.timing.clone()).await?;
     let storage = pocket.storage().await.ok();
     pocket.close().await;
     shared.update(|s| {
@@ -1121,14 +1307,9 @@ async fn sync<L: Link>(shared: Arc<Shared<L>>) -> Result<SyncSummary> {
 async fn list<L: Link>(
     transport: &HubTransport<L>,
     config: &AgentConfig,
+    Credentials { address, key }: &Credentials,
 ) -> Result<Vec<Recording>> {
-    let pocket = Pocket::connect_with(
-        transport,
-        &config.address,
-        &config.key,
-        config.timing.clone(),
-    )
-    .await?;
+    let pocket = Pocket::connect_with(transport, address, key, config.timing.clone()).await?;
     let recordings = pocket.recordings().await;
     pocket.close().await;
     recordings
