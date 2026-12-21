@@ -41,6 +41,10 @@ const BLE_BLOCK_INTERVAL: Duration = Duration::from_millis(64);
 
 /// Misbehaviour to script. Counters apply to the next occurrences and count down.
 #[derive(Debug, Clone, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent faults, each on or off"
+)]
 #[non_exhaustive]
 pub struct Faults {
     /// Firmware 1.8.9: every block's closing notification is sent twice (upstream #42).
@@ -88,6 +92,12 @@ pub struct Faults {
     pub stuck_usb: bool,
     /// The next `APP&GET&USB` queries get no answer.
     pub silent_usb_queries: u32,
+    /// The device answers nothing, though the link stays up.
+    pub mute: bool,
+    /// Looking for the device fails, as with Bluetooth off.
+    pub adapter_off: bool,
+    /// The next lists of dates (`LIST_DIRS`) end without their `MCU&DIRS_SUM&<n>` line.
+    pub truncated_dates: u32,
 }
 
 /// How a scripted WiFi transfer ends early.
@@ -400,7 +410,7 @@ impl SimulatedPocket {
         let authenticated = state.conn.as_ref().is_some_and(|c| c.authenticated);
         if let Some(key) = command.strip_prefix("SK&") {
             self.login(&mut state, conn_id, key);
-        } else if authenticated {
+        } else if authenticated && !state.faults.mute {
             self.command(&mut state, conn_id, command);
         }
         Ok(())
@@ -506,7 +516,11 @@ impl SimulatedPocket {
                 for line in lines {
                     state.reply(&line);
                 }
-                state.reply(&format!("MCU&DIRS_SUM&{count:03}"));
+                if state.faults.truncated_dates > 0 {
+                    state.faults.truncated_dates -= 1;
+                } else {
+                    state.reply(&format!("MCU&DIRS_SUM&{count:03}"));
+                }
             }
             ("LIST", date) => {
                 let lines: Vec<String> = state
@@ -665,6 +679,9 @@ impl Transport for SimulatedPocket {
 
     async fn find(&self, address: &str, _timeout: Duration) -> Result<Option<Advertisement>> {
         let state = self.state();
+        if state.faults.adapter_off {
+            return Err(crate::Error::NoAdapter("Bluetooth is off".into()));
+        }
         let visible = state.advertising && state.conn.is_none();
         Ok((visible && state.address.eq_ignore_ascii_case(address))
             .then(|| Self::advertisement(&state)))

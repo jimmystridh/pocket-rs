@@ -312,18 +312,12 @@ pub fn repair_file(path: &Path, options: RepairOptions) -> io::Result<Repair> {
         return Ok(repair);
     }
     if options.backup {
-        match fs::File::create_new(with_suffix(path, BACKUP_SUFFIX)) {
-            Ok(mut file) => io::Write::write_all(&mut file, &original)?,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+        let backup = with_suffix(path, BACKUP_SUFFIX);
+        if !backup.try_exists()? {
+            write_whole(&backup, &original)?;
         }
     }
-    let partial = with_suffix(path, ".part");
-    let written = fs::write(&partial, &repair.data).and_then(|()| fs::rename(&partial, path));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&partial);
-        return Err(error);
-    }
+    write_whole(path, &repair.data)?;
     if let Some(mut sidecar) = Sidecar::read(path)
         && sidecar.size == original.len() as u64
         && sidecar.sha256 == sha256_hex(&original)
@@ -335,6 +329,21 @@ pub fn repair_file(path: &Path, options: RepairOptions) -> io::Result<Repair> {
             .map_err(|e| io::Error::other(e.to_string()))?;
     }
     Ok(repair)
+}
+
+/// Writes `path` through a `.part` file, so that it is never seen half-written.
+fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
+    let partial = with_suffix(path, ".part");
+    let written = fs::File::create(&partial)
+        .and_then(|mut file| {
+            io::Write::write_all(&mut file, data)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&partial, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    written
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -560,5 +569,15 @@ mod tests {
             proptest::prop_assert!(repair.data == audio);
             proptest::prop_assert_eq!(remove_duplicates(&audio).data, audio);
         }
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_the_file_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.mp3");
+        fs::write(&path, b"original").unwrap();
+        fs::create_dir(dir.path().join("a.mp3.part")).unwrap();
+        assert!(write_whole(&path, b"new").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
     }
 }

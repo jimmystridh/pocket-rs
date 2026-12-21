@@ -229,19 +229,21 @@ fn judge(transfer: BleTransfer, recording: &Recording) -> Verdict {
     // Checked against the raw transfer, before the trim.
     let verified = transfer.is_verified();
     let data = trim_to_sync_word(transfer.data);
-    if recording.duration_s > 0 {
-        let expected = recording.estimated_bytes();
-        if (data.len() as u64) * 2 < expected {
-            return Verdict::Reject(Rejection::Short {
-                bytes: data.len() as u64,
-                expected,
-            });
-        }
+    if is_short(data.len() as u64, recording) {
+        return Verdict::Reject(Rejection::Short {
+            bytes: data.len() as u64,
+            expected: recording.estimated_bytes(),
+        });
     }
     if transfer.announced.unwrap_or(0) == 0 {
         return Verdict::Unannounced(data);
     }
     Verdict::Keep { data, verified }
+}
+
+/// True if `bytes` are less than half of what the listed duration implies.
+pub(crate) fn is_short(bytes: u64, recording: &Recording) -> bool {
+    recording.duration_s > 0 && bytes * 2 < recording.estimated_bytes()
 }
 
 /// Drops anything before the first MP3 sync word.

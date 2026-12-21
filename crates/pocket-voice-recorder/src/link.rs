@@ -30,6 +30,12 @@ pub type LinkEvents = mpsc::UnboundedReceiver<LinkEvent>;
 
 /// One connection to a device.
 pub trait Link: Send + Sync + 'static {
+    /// Waits until this connection may write, where it shares the device with others; a
+    /// connection of its own always may. What arrives afterwards answers this one.
+    fn take_turn(&self) -> impl Future<Output = Result<(), LinkError>> + Send {
+        async { Ok(()) }
+    }
+
     /// Writes an encoded command (`APP&…`) to the command characteristic.
     fn write_command(&self, payload: &[u8]) -> impl Future<Output = Result<(), LinkError>> + Send;
 

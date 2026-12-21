@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{BleTransport, link_error, prefer_le_bearer};
+use super::{BleTransport, connect_and, link_error, prefer_le_bearer};
 use crate::error::{LinkError, Result};
 use crate::gatt::{
     Characteristic, GattLink, GattTransport, Notification, Notifications, Properties, Service,
@@ -58,10 +58,6 @@ impl GattTransport for BleTransport {
     ) -> Result<(BleGatt, Notifications)> {
         prefer_le_bearer(address).await;
         let peripheral = self.peripheral(address, timeout).await?;
-        tokio::time::timeout(timeout, peripheral.connect())
-            .await
-            .map_err(|_| LinkError::new(format!("connecting timed out after {timeout:?}")))?
-            .map_err(link_error("connecting"))?;
         let opened = async {
             peripheral
                 .discover_services_with_timeout(timeout)
@@ -101,22 +97,15 @@ impl GattTransport for BleTransport {
                     }
                 }
             });
-            Ok::<_, LinkError>((
+            Ok((
                 BleGatt {
                     peripheral: peripheral.clone(),
                     forwarder,
                 },
                 receiver,
             ))
-        }
-        .await;
-        match opened {
-            Ok(opened) => Ok(opened),
-            Err(error) => {
-                let _ = peripheral.disconnect().await;
-                Err(error.into())
-            }
-        }
+        };
+        connect_and(&peripheral, timeout, opened).await
     }
 }
 

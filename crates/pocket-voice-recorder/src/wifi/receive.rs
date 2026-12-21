@@ -39,6 +39,9 @@ pub struct Received {
     pub marker_ok: bool,
 }
 
+/// The size is the device's word, so memory for more than this is taken only as it fills.
+const MAX_PREALLOCATED: usize = 16 << 20;
+
 /// Reads exactly `size` bytes from `stream`, then the end marker.
 ///
 /// Fails with [`WifiError::Dropped`] if the connection closes or resets before any of the
@@ -52,7 +55,7 @@ pub async fn receive<S: AsyncRead + Unpin>(
 ) -> Result<Received, WifiError> {
     let expected = usize::try_from(size)
         .map_err(|_| WifiError::Transfer(format!("announced size {size} is too large")))?;
-    let mut data = Vec::with_capacity(expected);
+    let mut data = Vec::with_capacity(expected.min(MAX_PREALLOCATED));
     let mut tail = Vec::new();
     let mut buf = vec![0; 64 * 1024];
     let mut timeout = options.first_byte_timeout;

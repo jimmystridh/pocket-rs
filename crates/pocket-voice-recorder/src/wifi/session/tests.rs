@@ -510,3 +510,23 @@ async fn an_access_point_that_never_comes_back_stops_the_batch() {
     ));
     assert_eq!(report.not_attempted.len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_file_announced_empty_or_far_too_short_is_not_saved() {
+    for size in [0, 20_000] {
+        let sim = SimulatedPocket::new();
+        sim.add_recording_listed_as(DATE, "PH261201000000", vec![0xff; size], 60);
+        let pocket = pocket(&sim).await;
+        let (session, _rig) = start(&pocket, &sim, options("1.8.9")).await;
+        let mut session = session.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.mp3");
+        let job = Job {
+            recording: rec("PH261201000000", 60),
+            path: path.clone(),
+        };
+        let report = download_each(&mut session, &[job], |_| {}).await;
+        assert_eq!((report.saved.len(), report.failed.len()), (0, 1), "{size}");
+        assert!(crate::store::needs_download(&path), "{size}");
+    }
+}

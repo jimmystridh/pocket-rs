@@ -150,8 +150,9 @@ impl<L: Link> Pocket<L> {
         recording: &Recording,
         mut progress: impl FnMut(TransferProgress) + Send,
     ) -> Result<BleTransfer> {
-        self.ensure_not_recording("download").await?;
         let core = &self.core;
+        core.link().take_turn().await?;
+        self.ensure_not_recording("download").await?;
         let timing = core.timing.clone();
         *core.mailbox.audio() = AudioSink::Collect(Collector::default());
         if let Err(error) = core.link().set_audio_subscription(true).await {

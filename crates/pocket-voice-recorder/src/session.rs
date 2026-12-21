@@ -6,6 +6,7 @@
 //! that come on their own schedule (`WIFIS` changes, `MCU&OFF`) can be waited for, and
 //! a late answer to an earlier command is never taken for the answer to a new one.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -67,7 +68,7 @@ impl Default for Timing {
 pub struct Mark(usize);
 
 impl Mark {
-    /// Before the first message of a connection.
+    /// Before the first message of a connection, or the oldest still kept.
     pub const START: Self = Self(0);
 }
 
@@ -80,10 +81,42 @@ pub struct Received {
     pub message: Message,
 }
 
+/// The messages of a connection. A connection can last for weeks, so only the latest
+/// are kept; a [`Mark`] counts every message there has been.
+#[derive(Debug, Default)]
+struct Log {
+    forgotten: usize,
+    kept: VecDeque<Received>,
+}
+
+/// Far more than a listing of a full device, the longest thing read in one go.
+const LOG_LIMIT: usize = 16_384;
+
+impl Log {
+    fn push(&mut self, received: Received) {
+        if self.kept.len() == LOG_LIMIT {
+            self.kept.pop_front();
+            self.forgotten += 1;
+        }
+        self.kept.push_back(received);
+    }
+
+    fn end(&self) -> Mark {
+        Mark(self.forgotten + self.kept.len())
+    }
+
+    /// The first message at or after `mark`, and the mark after it.
+    fn next(&self, mark: Mark) -> Option<(&Received, Mark)> {
+        let index = mark.0.saturating_sub(self.forgotten);
+        let received = self.kept.get(index)?;
+        Some((received, Mark(self.forgotten + index + 1)))
+    }
+}
+
 /// What the event pump shares with the session.
 #[derive(Debug)]
 pub(crate) struct Mailbox {
-    messages: Mutex<Vec<Received>>,
+    messages: Mutex<Log>,
     pub(crate) audio: Mutex<AudioSink>,
     /// Audio that no download takes: a recording, streamed live as it is made. Taken on
     /// disconnect, which ends every [`LiveAudio`](crate::recording::LiveAudio).
@@ -102,7 +135,7 @@ const LIVE_BUFFER: usize = 4096;
 impl Mailbox {
     fn new() -> Self {
         Self {
-            messages: Mutex::new(Vec::new()),
+            messages: Mutex::default(),
             audio: Mutex::new(AudioSink::Off),
             live: Mutex::new(Some(broadcast::Sender::new(LIVE_BUFFER))),
             keep_audio: AtomicBool::new(false),
@@ -159,7 +192,7 @@ impl Mailbox {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    fn messages(&self) -> MutexGuard<'_, Vec<Received>> {
+    fn messages(&self) -> MutexGuard<'_, Log> {
         self.messages
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -186,8 +219,12 @@ impl Mailbox {
                 let now = Instant::now();
                 let mut messages = self.messages();
                 for part in split_messages(&text) {
-                    tracing::trace!(reply = part, "received");
                     let message = Message::parse(part);
+                    if let Message::WifiCredentials { ssid, .. } = &message {
+                        tracing::trace!(ssid, "received WiFi credentials");
+                    } else {
+                        tracing::trace!(reply = part, "received");
+                    }
                     self.track(&message);
                     messages.push(Received { at: now, message });
                 }
@@ -259,7 +296,7 @@ impl<L: Link> Core<L> {
     }
 
     pub(crate) fn mark(&self) -> Mark {
-        Mark(self.mailbox.messages().len())
+        self.mailbox.messages().end()
     }
 
     pub(crate) fn is_connected(&self) -> bool {
@@ -270,8 +307,8 @@ impl<L: Link> Core<L> {
     pub(crate) fn message_after(&self, mark: Mark) -> Option<(Message, Mark)> {
         let messages = self.mailbox.messages();
         messages
-            .get(mark.0)
-            .map(|received| (received.message.clone(), Mark(mark.0 + 1)))
+            .next(mark)
+            .map(|(received, next)| (received.message.clone(), next))
     }
 
     /// Sends a command without waiting for anything. Returns the mark before it.
@@ -279,9 +316,13 @@ impl<L: Link> Core<L> {
         if !self.is_connected() {
             return Err(Error::Disconnected);
         }
+        let _guard = self.write_lock.lock().await;
+        // An agent answers a session key itself, whoever has the device.
+        if !matches!(command, Command::SessionKey(_)) {
+            self.link.take_turn().await?;
+        }
         let mark = self.mark();
         tracing::debug!(%command, "send");
-        let _guard = self.write_lock.lock().await;
         self.link.write_command(&command.encode()).await?;
         Ok(mark)
     }
@@ -296,12 +337,12 @@ impl<L: Link> Core<L> {
     ) -> Option<T> {
         let deadline = Instant::now() + timeout;
         let mut changed = self.mailbox.subscribe();
-        let mut index = mark.0;
+        let mut position = mark;
         loop {
             {
                 let messages = self.mailbox.messages();
-                while let Some(received) = messages.get(index) {
-                    index += 1;
+                while let Some((received, next)) = messages.next(position) {
+                    position = next;
                     if let Some(value) = select(&received.message) {
                         return Some(value);
                     }
@@ -356,13 +397,13 @@ impl<L: Link> Core<L> {
         let mark = self.send(command).await?;
         let started = Instant::now();
         let mut changed = self.mailbox.subscribe();
-        let mut index = mark.0;
+        let mut position = mark;
         let mut last_progress: Option<Instant> = None;
         loop {
             {
                 let messages = self.mailbox.messages();
-                while let Some(received) = messages.get(index) {
-                    index += 1;
+                while let Some((received, next)) = messages.next(position) {
+                    position = next;
                     match step(&received.message) {
                         Step::Ignore => {}
                         Step::Progress => last_progress = Some(received.at),
@@ -708,9 +749,15 @@ impl<L: Link> Pocket<L> {
 
     /// The dates that have recordings. Dates with unsafe names are left out.
     pub async fn list_dates(&self) -> Result<Vec<RecordingDate>> {
+        Ok(self.ask_dates().await?.0)
+    }
+
+    /// The dates, and whether the answer was complete.
+    async fn ask_dates(&self) -> Result<(Vec<RecordingDate>, bool)> {
         let mut dates = DatesBuilder::default();
         let timing = &self.core.timing;
-        self.core
+        let complete = self
+            .core
             .collect(
                 &Command::ListDates,
                 timing.listing_quiet,
@@ -718,7 +765,7 @@ impl<L: Link> Pocket<L> {
                 |m| dates.accept(m),
             )
             .await?;
-        Ok(dates.finish())
+        Ok((dates.finish(), complete))
     }
 
     /// One answer to `LIST&<date>`, complete or not.
@@ -758,14 +805,38 @@ impl<L: Link> Pocket<L> {
     }
 
     /// Every recording on the device, oldest first, whatever order the device lists them in.
+    ///
+    /// A listing that stops short is asked for once more. If that does too, the fuller of
+    /// the two counts, with a warning in the log.
     pub async fn recordings(&self) -> Result<Vec<Recording>> {
-        let dates = self.list_dates().await?;
+        let (mut dates, complete) = self.ask_dates().await?;
+        if !complete {
+            tokio::time::sleep(self.core.timing.listing_retry_pause).await;
+            let (again, complete) = self.ask_dates().await?;
+            if !complete {
+                tracing::warn!("the list of dates did not finish; recordings may be missing");
+            }
+            if complete || again.len() > dates.len() {
+                dates = again;
+            }
+        }
         let mut all = Vec::new();
         for (i, date) in dates.iter().enumerate() {
             if i > 0 {
                 tokio::time::sleep(self.core.timing.between_dates).await;
             }
-            all.extend(self.list(date).await?.recordings);
+            let mut listing = self.list(date).await?;
+            if !listing.complete {
+                tokio::time::sleep(self.core.timing.listing_retry_pause).await;
+                let again = self.list(date).await?;
+                if !again.complete {
+                    tracing::warn!(%date, "the listing did not finish; recordings may be missing");
+                }
+                if again.complete || again.recordings.len() > listing.recordings.len() {
+                    listing = again;
+                }
+            }
+            all.extend(listing.recordings);
         }
         sort_chronologically(&mut all);
         Ok(all)

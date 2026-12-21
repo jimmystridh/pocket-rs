@@ -59,6 +59,13 @@ pub enum WatchEvent<'a> {
         /// The wait until the next check.
         next_check: Duration,
     },
+    /// The device could not be looked for, e.g. because Bluetooth is off.
+    Unavailable {
+        /// Why.
+        error: &'a Error,
+        /// The wait until the next check.
+        next_check: Duration,
+    },
     /// The device was found; a sync starts.
     Found,
     /// Another process holds the device lock; this round is skipped.
@@ -113,14 +120,17 @@ pub async fn watch<T: Transport>(
     let mut backoff = Duration::ZERO;
     while options.max_checks.is_none_or(|max| stats.checks < max) {
         stats.checks += 1;
-        let present = matches!(
-            transport.find(address, options.find_timeout).await,
-            Ok(Some(_))
-        );
-        if !present {
+        let found = transport.find(address, options.find_timeout).await;
+        if !matches!(found, Ok(Some(_))) {
             backoff = next_backoff(backoff, options.interval, options.max_backoff);
-            on_event(WatchEvent::Absent {
-                next_check: backoff,
+            on_event(match &found {
+                Err(error) => WatchEvent::Unavailable {
+                    error,
+                    next_check: backoff,
+                },
+                Ok(_) => WatchEvent::Absent {
+                    next_check: backoff,
+                },
             });
             tokio::time::sleep(backoff).await;
             continue;
@@ -357,5 +367,28 @@ mod tests {
         .unwrap();
         assert_eq!(busy, ["pid 7 (download-all)"]);
         assert_eq!(stats.syncs, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bluetooth_being_off_is_told_apart_from_the_device_being_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let sim = SimulatedPocket::new();
+        sim.faults(|f| f.adapter_off = true);
+        let mut told = Vec::new();
+        watch(
+            &sim,
+            SimulatedPocket::ADDRESS,
+            &key(),
+            &Store::new(dir.path()),
+            &options(1),
+            |e| {
+                if let WatchEvent::Unavailable { error, .. } = e {
+                    told.push(error.to_string());
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(told, ["no usable Bluetooth adapter: Bluetooth is off"]);
     }
 }

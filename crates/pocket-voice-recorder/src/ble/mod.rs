@@ -8,11 +8,13 @@
 mod gatt;
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use btleplug::api::{
-    Central, CentralEvent, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType,
+    Central, CentralEvent, CentralState, Characteristic, Manager as _, Peripheral as _, ScanFilter,
+    WriteType,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt as _;
@@ -95,10 +97,7 @@ impl BleTransport {
             .events()
             .await
             .map_err(link_error("watching the adapter"))?;
-        self.adapter
-            .start_scan(ScanFilter::default())
-            .await
-            .map_err(link_error("starting a scan"))?;
+        let scanning = self.start_scan().await?;
         let deadline = Instant::now() + timeout;
         let mut found = None;
         while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.next()).await {
@@ -118,26 +117,102 @@ impl BleTransport {
                 break;
             }
         }
-        let _ = self.adapter.stop_scan().await;
+        self.stop_scan(scanning).await;
         Ok(found)
     }
+
+    async fn stop_scan(&self, scanning: OnDrop<impl FnOnce()>) {
+        let _ = self.adapter.stop_scan().await;
+        scanning.disarm();
+    }
+
+    /// Scans until [`stop_scan`](Self::stop_scan), or until the guard is dropped, for a
+    /// search given up on part-way.
+    async fn start_scan(&self) -> Result<OnDrop<impl FnOnce()>> {
+        if let Ok(CentralState::PoweredOff) = self.adapter.adapter_state().await {
+            return Err(Error::NoAdapter("Bluetooth is off".into()));
+        }
+        self.adapter
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(link_error("starting a scan"))?;
+        let adapter = self.adapter.clone();
+        Ok(OnDrop::new(move || {
+            spawn_cleanup(async move {
+                let _ = adapter.stop_scan().await;
+            });
+        }))
+    }
+}
+
+/// Runs its closure when dropped, unless disarmed.
+struct OnDrop<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> OnDrop<F> {
+    fn new(run: F) -> Self {
+        Self(Some(run))
+    }
+
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        if let Some(run) = self.0.take() {
+            run();
+        }
+    }
+}
+
+fn spawn_cleanup(work: impl Future<Output = ()> + Send + 'static) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(work);
+    }
+}
+
+/// Connects `peripheral` and opens it with `open`, disconnecting if either fails, times
+/// out or is given up on: the attempt could still succeed later, and would then hold the
+/// device, which takes one connection at a time.
+async fn connect_and<T>(
+    peripheral: &Peripheral,
+    timeout: Duration,
+    open: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let abandoned = peripheral.clone();
+    let guard = OnDrop::new(move || {
+        spawn_cleanup(async move {
+            let _ = abandoned.disconnect().await;
+        });
+    });
+    let connected = async {
+        tokio::time::timeout(timeout, peripheral.connect())
+            .await
+            .map_err(|_| LinkError::new(format!("connecting timed out after {timeout:?}")))?
+            .map_err(link_error("connecting"))?;
+        open.await
+    }
+    .await;
+    if connected.is_err() {
+        let _ = peripheral.disconnect().await;
+    }
+    guard.disarm();
+    connected
 }
 
 impl Transport for BleTransport {
     type Link = BleLink;
 
     async fn scan(&self, duration: Duration) -> Result<Vec<Advertisement>> {
-        self.adapter
-            .start_scan(ScanFilter::default())
-            .await
-            .map_err(link_error("starting a scan"))?;
+        let scanning = self.start_scan().await?;
         tokio::time::sleep(duration).await;
         let peripherals = self
             .adapter
             .peripherals()
             .await
             .map_err(link_error("listing devices"));
-        let _ = self.adapter.stop_scan().await;
+        self.stop_scan(scanning).await;
         let mut found = Vec::new();
         for peripheral in peripherals? {
             found.push(Self::advertisement(&peripheral).await);
@@ -158,17 +233,8 @@ impl Transport for BleTransport {
     async fn connect(&self, address: &str, timeout: Duration) -> Result<(BleLink, LinkEvents)> {
         prefer_le_bearer(address).await;
         let peripheral = self.peripheral(address, timeout).await?;
-        tokio::time::timeout(timeout, peripheral.connect())
-            .await
-            .map_err(|_| LinkError::new(format!("connecting timed out after {timeout:?}")))?
-            .map_err(link_error("connecting"))?;
-        match BleLink::open(&self.adapter, peripheral.clone(), timeout).await {
-            Ok(opened) => Ok(opened),
-            Err(error) => {
-                let _ = peripheral.disconnect().await;
-                Err(error)
-            }
-        }
+        let open = BleLink::open(&self.adapter, peripheral.clone(), timeout);
+        connect_and(&peripheral, timeout, open).await
     }
 }
 

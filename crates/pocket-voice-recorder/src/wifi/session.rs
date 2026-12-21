@@ -10,6 +10,7 @@ use tokio::time::Instant;
 use super::receive::{ReceiveOptions, receive};
 use super::{Dialer, HostWifi, HostWifiError, WifiError};
 use crate::TransferProgress;
+use crate::download::is_short;
 use crate::error::{Error, Result};
 use crate::link::Link;
 use crate::protocol::{Command, Message, WifiStatus};
@@ -501,6 +502,13 @@ impl<'p, L: Link, H: HostWifi, D: Dialer> WifiSession<'p, L, H, D> {
             )
             .into());
         };
+        if size == 0 || is_short(size, recording) {
+            return Err(WifiError::Transfer(format!(
+                "the device announced only {size} bytes, about {} were expected",
+                recording.estimated_bytes()
+            ))
+            .into());
+        }
         tokio::time::sleep(self.options.switch_delay).await;
         let switched = core.send(&Command::SwitchToWifi).await?;
         let on_event = &mut self.on_event;

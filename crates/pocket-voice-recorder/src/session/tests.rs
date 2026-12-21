@@ -387,3 +387,52 @@ fn audio_after_the_device_said_it_stopped_is_not_live() {
          audio is live; once the device has stopped, it is not"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn listing_everything_asks_again_after_an_answer_that_stops_short() {
+    let sim = SimulatedPocket::new()
+        .with_recording("2026-12-01", "20261201093000", 1)
+        .with_recording("2026-12-02", "20261202093000", 1);
+    let pocket = Pocket::connect(
+        &sim,
+        SimulatedPocket::ADDRESS,
+        &SimulatedPocket::KEY.parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    sim.faults(|f| {
+        f.truncated_dates = 1;
+        f.truncated_listings = 1;
+    });
+    assert_eq!(pocket.recordings().await.unwrap().len(), 2);
+    let asked = |command: &str| sim.commands().iter().filter(|c| *c == command).count();
+    assert_eq!(asked("APP&LIST_DIRS"), 2);
+    assert_eq!(asked("APP&LIST&2026-12-01"), 2);
+    assert_eq!(asked("APP&LIST&2026-12-02"), 1);
+}
+
+#[test]
+fn a_long_connection_forgets_its_oldest_messages_but_not_the_count() {
+    let mut log = Log::default();
+    let push = |log: &mut Log, percent| {
+        log.push(Received {
+            at: Instant::now(),
+            message: Message::Battery(percent),
+        });
+    };
+    for _ in 0..LOG_LIMIT {
+        push(&mut log, 1);
+    }
+    let mark = log.end();
+    push(&mut log, 2);
+    push(&mut log, 3);
+    let (first, next) = log.next(mark).unwrap();
+    assert_eq!(first.message, Message::Battery(2));
+    let (second, end) = log.next(next).unwrap();
+    assert_eq!(second.message, Message::Battery(3));
+    assert_eq!(end, log.end());
+    assert!(log.next(end).is_none());
+    let (oldest, _) = log.next(Mark::START).unwrap();
+    assert_eq!(oldest.message, Message::Battery(1));
+    assert_eq!(log.kept.len(), LOG_LIMIT);
+}

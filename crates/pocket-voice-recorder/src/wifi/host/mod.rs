@@ -157,7 +157,8 @@ pub struct RealSystem;
 
 impl System for RealSystem {
     async fn run(&self, program: &str, args: &[&str], timeout: Duration) -> CommandOutput {
-        tracing::debug!(program, ?args, "run");
+        // The other arguments can include the WiFi password.
+        tracing::debug!(program, action = args.first(), "run");
         let child = tokio::process::Command::new(program)
             .args(args)
             .stdin(Stdio::null())
