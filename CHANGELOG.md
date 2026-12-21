@@ -11,11 +11,50 @@ All notable changes to both crates. The format follows
 - Fixed: `LiveAudio` no longer passes on audio that arrives after the device reports
   the recording stopped. Through the agent, that is another client's download, and a
   slow `pocket record listen` could append its first block to the recording.
+- Fixed, in the agent:
+  - It lets go or quits at once in every state: during a refresh that waits for a
+    download, while connecting, and during a lease.
+  - Each recording is reported saved as it is, not after the whole sync, which could end
+    before that.
+  - A refused session key is reported once, and a changed address or key is picked up
+    (`AgentConfig::credentials`).
+  - A recording paused when the connection comes back shows as paused.
+  - The live copy keeps the last packets of a recording.
+  - Three heartbeats without an answer count as a lost link, and heartbeats no longer
+    pile up behind a download.
+  - A low battery is not reported again on every connection, and `DeviceInfo::seen_at` is
+    when the connection ended.
+- Fixed, over the agent's socket: a client is told when the device disconnects, a command
+  fails when the agent goes away, one whose client left is not carried out, and a client
+  that stops reading is let go.
+- Fixed: a recording's name is checked before a live copy is written under it, so a
+  spoofed device cannot overwrite files elsewhere.
+- Fixed: a WiFi transfer announced as empty, or as less than half of what the duration
+  implies, fails instead of being saved as verified.
+- Fixed: the answer to one client of a shared connection could be taken for another's.
+- `Pocket::recordings` asks again for a listing that stops short, and warns if that does
+  too.
+- Fixed: a connection attempt that timed out could still succeed later and hold the
+  device.
+- Fixed: `repair` never leaves a half-written `.orig` behind.
+- The WiFi password is no longer in the debug and trace logs.
+- New: `LinkStatus::Unavailable` and `WatchEvent::Unavailable` for Bluetooth being off,
+  `Link::take_turn`, `Hub::credentials`.
+- **Breaking:** `Hub::address` is gone; use `Hub::credentials`.
+
+### Command line (`pocket-voice-recorder-cli`)
+
+- Fixed: `pocket` no longer hangs when the Pocket or the agent it works through goes away.
+- Fixed: an environment variable that is not Unicode no longer stops it from starting.
+- `pocket watch` says when Bluetooth is off.
 
 ### Menu bar app (`pocket-voice-recorder-tray`, macOS)
 
 - **Open at login**: adds the app to the Login Items in System Settings (macOS 13 or
   later).
+- An app icon.
+- Asks before it deletes a recording from the Pocket, and says if it was not downloaded.
+- Says when Bluetooth is off, and follows a new `pocket pair` without a restart.
 - The connection item offers **Reconnect** while the Pocket is out of reach, not
   **Disconnect**.
 

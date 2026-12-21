@@ -284,7 +284,9 @@ bar app, which runs the same agent. It:
 - sets the device clock when it has drifted by more than a minute;
 - reconnects when the device comes back: at once, then every 5 seconds for a minute,
   every 30 seconds for ten, then every 2 minutes (every 5 seconds while a recording was
-  under way).
+  under way), and also when it stops answering;
+- reads the address and session key again before each try, so a new `pocket pair` or
+  `pocket setup` takes effect without a restart.
 
 While it runs, other `pocket` commands reach the device through its socket
 (`agent.sock` beside the device lock), so `pocket status` or `pocket record stop` work
@@ -427,11 +429,11 @@ turns amber and the time stops; out of reach, the drawing fades.
 Click it for:
 
 - what the Pocket is doing: the recording under way with its name and live copy, or
-  whether it is connected; battery, free space, the side switch, USB storage, firmware;
+  whether it is connected or Bluetooth is off; battery, free space, the side switch, USB storage, firmware;
 - **Start**, **Pause**, **Resume** and **Stop recording**;
 - what it is doing, or how the last sync went; **Sync now**;
 - **Recent recordings**: the last ten downloads (click one to show it in Finder);
-- **Recordings on the Pocket**: each one to download (again) or delete;
+- **Recordings on the Pocket**: each one to download (again) or delete (it asks first);
 - **Set the Pocket's clock now**, **USB storage**, and **Delete from the Pocket after
   download** (the same rule as `delete --downloaded`);
 - **Open recordings folder**, and **Disconnect, so the phone app can connect**, or

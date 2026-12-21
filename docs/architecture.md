@@ -87,6 +87,11 @@ and steers it. On Unix, `socket::serve` shares it with other processes over a Un
 socket, framed as a link (connect, writes, replies, audio) plus requests; on the other
 side `SocketTransport` is again a `Transport`.
 
+A turn can last as long as a download, so the agent's loop never waits for the device:
+what it asks runs in tasks, and it can be told to let go or quit in any state. A session
+takes its turn (`Link::take_turn`) before it marks where its replies begin, so an answer
+to another client is never taken for its own.
+
 Workflows report through event callbacks (`FetchEvent`, `SyncEvent`, …) and log through
 `tracing`; nothing in the library prints. Errors are one `Error` enum with variants a
 caller can act on (`KeyRejected`, `DeviceNotFound`, `Locked`, `NoReply`, …).
