@@ -6,6 +6,7 @@
 //! password.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,9 +25,19 @@ pub const APP: &str = "pocket-voice-recorder";
 pub struct Vars(HashMap<String, String>);
 
 impl Vars {
-    /// The process environment.
+    /// The process environment, without what is not Unicode.
     pub fn from_env() -> Self {
-        Self(std::env::vars().collect())
+        Self::from_os(std::env::vars_os())
+    }
+
+    fn from_os(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Self {
+        Self(
+            vars.into_iter()
+                .filter_map(|(name, value)| {
+                    Some((name.into_string().ok()?, value.into_string().ok()?))
+                })
+                .collect(),
+        )
     }
 
     /// A non-empty variable.
@@ -387,6 +398,18 @@ mod tests {
 
     fn with(vars: Vars, name: &str, path: &str) -> Vars {
         vars.with(name, abs(path).to_string_lossy())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_that_is_not_unicode_is_left_out() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let vars = Vars::from_os([
+            ("ODD".into(), OsString::from_vec(vec![0xff])),
+            ("HOME".into(), "/home/me".into()),
+        ]);
+        assert_eq!(vars.get("ODD"), None);
+        assert_eq!(vars.get("HOME"), Some("/home/me"));
     }
 
     #[test]

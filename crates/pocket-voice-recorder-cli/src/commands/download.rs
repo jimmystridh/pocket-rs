@@ -394,6 +394,17 @@ fn on_watch_event(
             ));
             ui.emit_line(&json!({ "event": "absent", "next_check_s": next_check.as_secs() }));
         }
+        WatchEvent::Unavailable { error, next_check } => {
+            ui.warn(format!(
+                "[{now}] {error}; next check in {}s",
+                next_check.as_secs()
+            ));
+            ui.emit_line(&json!({
+                "event": "unavailable",
+                "error": error.to_string(),
+                "next_check_s": next_check.as_secs(),
+            }));
+        }
         WatchEvent::Found => {
             ui.line(format!("[{now}] found the device; syncing"));
             ui.emit_line(&json!({ "event": "found" }));

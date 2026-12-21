@@ -301,14 +301,13 @@ pub async fn transfer<P: Platform>(ctx: &mut Ctx<'_, P>, args: &WifiTransferArgs
 }
 
 pub async fn discover<P: Platform>(ctx: &mut Ctx<'_, P>, args: &WifiDiscoverArgs) -> Result<()> {
-    if args.start_port > args.end_port {
+    let start = args.start_port.max(1);
+    if start > args.end_port {
         bail!(
-            "--start-port ({}) is above --end-port ({})",
-            args.start_port,
+            "--start-port ({start}) is above --end-port ({})",
             args.end_port
         );
     }
-    let start = args.start_port.max(1);
     let host = args.host;
     let ui = ctx.ui.clone();
     let local = ctx.platform.system().local_address_for(host);
