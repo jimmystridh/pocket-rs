@@ -42,6 +42,7 @@ All notable changes to both crates. The format follows
   only 16 notifications for a reader that fell behind and dropped the rest without a
   word, so a recording of a few hours came up short on every attempt; live copies could
   lack a piece too. btleplug 0.13.7 holds 256 and logs a warning if it drops any.
+- `download::fetch` logs why it did not keep an attempt.
 - New: `LinkStatus::Unavailable` and `WatchEvent::Unavailable` for Bluetooth being off,
   `Link::take_turn`, `Hub::credentials`.
 - **Breaking:** `Hub::address` is gone; use `Hub::credentials`.

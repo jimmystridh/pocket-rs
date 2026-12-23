@@ -162,6 +162,7 @@ pub async fn fetch<T: Transport>(
             }
             Verdict::Reject(rejection) => rejection,
         };
+        tracing::info!(recording = %recording.id, attempt, of = attempts, reason = %rejection, "download attempt not kept");
         on_event(FetchEvent::Rejected {
             attempt,
             reason: &rejection,
