@@ -1,5 +1,6 @@
 //! Notifications through the system's notification centre: a saved recording (a click
-//! shows it in Finder), a problem, a low battery.
+//! shows it in Finder), an offer to download over WiFi (a click does), a problem, a low
+//! battery.
 //!
 //! The notification centre serves only an app bundle; run bare (`cargo run`), the app
 //! logs instead.
@@ -9,7 +10,7 @@
     reason = "a notification delegate is an Objective-C class, which only unsafe code defines"
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -24,6 +25,38 @@ use objc2_user_notifications::{
 
 /// Marks a notification whose click shows a file in Finder.
 const REVEAL: &str = "reveal:";
+/// The offer to download over WiFi. There is one at a time: a new one replaces it.
+const OVER_WIFI: &str = "over-wifi";
+
+/// What clicking a notification does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Click {
+    Nothing,
+    /// Shows the file in Finder.
+    Reveal(PathBuf),
+    /// Downloads what waits on the Pocket over WiFi.
+    DownloadOverWifi,
+}
+
+impl Click {
+    /// The identifier of the notification, which is all a click comes back with.
+    fn identifier(&self, count: u64) -> String {
+        match self {
+            Self::Nothing => format!("note:{}:{count}", std::process::id()),
+            Self::Reveal(path) => format!("{REVEAL}{}", path.display()),
+            Self::DownloadOverWifi => OVER_WIFI.to_owned(),
+        }
+    }
+
+    fn of(identifier: &str) -> Self {
+        if identifier == OVER_WIFI {
+            return Self::DownloadOverWifi;
+        }
+        identifier
+            .strip_prefix(REVEAL)
+            .map_or(Self::Nothing, |path| Self::Reveal(PathBuf::from(path)))
+    }
+}
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and the class implements no
@@ -43,8 +76,10 @@ define_class!(
             completion: &block2::DynBlock<dyn Fn()>,
         ) {
             let identifier = response.notification().request().identifier().to_string();
-            if let Some(path) = revealed(&identifier) {
-                crate::app::reveal(&path);
+            match Click::of(&identifier) {
+                Click::Nothing => {}
+                Click::Reveal(path) => crate::app::reveal(&path),
+                Click::DownloadOverWifi => crate::app::download_over_wifi(),
             }
             completion.call(());
         }
@@ -62,12 +97,6 @@ define_class!(
         }
     }
 );
-
-/// The file a notification's click shows, from its identifier.
-fn revealed(identifier: &str) -> Option<PathBuf> {
-    let rest = identifier.strip_prefix(REVEAL)?;
-    Some(PathBuf::from(rest))
-}
 
 /// Posts notifications, once allowed to.
 pub struct Notifier {
@@ -106,17 +135,14 @@ impl Notifier {
         }
     }
 
-    /// Notifies; a click shows `reveal` in Finder.
-    pub fn post(&mut self, title: &str, body: &str, reveal: Option<&Path>) {
+    /// Notifies; a click on it does `click`.
+    pub fn post(&mut self, title: &str, body: &str, click: &Click) {
         tracing::info!(title, body, "notification");
         let Some((center, _)) = &self.center else {
             return;
         };
         self.count += 1;
-        let identifier = match reveal {
-            Some(path) => format!("{REVEAL}{}", path.display()),
-            None => format!("note:{}:{}", std::process::id(), self.count),
-        };
+        let identifier = click.identifier(self.count);
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
@@ -134,11 +160,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_saved_recordings_notification_names_its_file() {
-        assert_eq!(
-            revealed("reveal:/Users/me/rec/PH261207223429.mp3"),
-            Some(PathBuf::from("/Users/me/rec/PH261207223429.mp3"))
-        );
-        assert_eq!(revealed("note:1:2"), None);
+    fn a_click_is_told_from_the_notifications_identifier() {
+        for click in [
+            Click::Nothing,
+            Click::Reveal("/Users/me/rec/PH261207223429.mp3".into()),
+            Click::DownloadOverWifi,
+        ] {
+            assert_eq!(Click::of(&click.identifier(2)), click);
+        }
     }
 }

@@ -6,10 +6,19 @@ use pocket_voice_recorder::agent::{
     AgentStatus, DeviceInfo, LinkStatus, OnDevice, RecordingStatus, Work,
 };
 
-use pocket_voice_recorder::{Mode, Recording};
+use pocket_voice_recorder::{Firmware, Mode, Recording};
 
 use crate::history::{self, Entry};
 use crate::icon::{Face, Look};
+
+/// Seconds of audio waiting on the Pocket from which WiFi is offered in a notification:
+/// an hour takes Bluetooth over five minutes.
+const BIG_S: u64 = 3600;
+/// Bytes per second over Bluetooth and over WiFi, as measured on firmware 1.8 with a Mac.
+const BLUETOOTH_RATE: u64 = 44_000;
+const WIFI_RATE: u64 = 800_000;
+/// Seconds it takes to move this Mac onto the Pocket's network and back.
+const WIFI_SWITCH_S: u64 = 35;
 
 /// Everything the menu shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,6 +47,89 @@ impl Snapshot {
     pub fn recording(&self) -> Option<&RecordingStatus> {
         self.status.recording.as_ref()
     }
+}
+
+/// The recordings on the Pocket not downloaded yet.
+fn waiting(status: &AgentStatus) -> Vec<&Recording> {
+    status
+        .on_device
+        .iter()
+        .flatten()
+        .filter(|listed| !listed.downloaded)
+        .map(|listed| &listed.recording)
+        .collect()
+}
+
+/// What waits on the Pocket, if it can be downloaded over WiFi now.
+fn waiting_for_wifi(status: &AgentStatus) -> Option<Vec<&Recording>> {
+    let can = matches!(status.link, LinkStatus::Connected { .. })
+        && status.recording.is_none()
+        && status
+            .device
+            .as_ref()
+            .and_then(|device| device.firmware.as_deref())
+            .is_some_and(|firmware| Firmware::new(firmware).wifi_transfer_known());
+    let waiting = waiting(status);
+    (can && !waiting.is_empty()).then_some(waiting)
+}
+
+fn bytes_of(recordings: &[&Recording]) -> u64 {
+    recordings.iter().map(|r| r.estimated_bytes()).sum()
+}
+
+/// `about 2 min`, never less than one.
+fn about_minutes(seconds: u64) -> String {
+    format!("about {} min", (seconds + 30).div_euclid(60).max(1))
+}
+
+fn wifi_minutes(recordings: &[&Recording]) -> String {
+    about_minutes(WIFI_SWITCH_S + bytes_of(recordings) / WIFI_RATE)
+}
+
+/// The WiFi item's text, and whether it can be clicked.
+pub fn wifi_item(status: &AgentStatus) -> (String, bool) {
+    match waiting_for_wifi(status) {
+        Some(waiting) => (
+            format!(
+                "Download {} over WiFi ({} offline)",
+                waiting.len(),
+                wifi_minutes(&waiting)
+            ),
+            true,
+        ),
+        None => ("Download over WiFi".into(), false),
+    }
+}
+
+/// An offer to download over WiFi what would take Bluetooth long.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiOffer {
+    pub title: String,
+    pub body: String,
+    /// The recordings it is about.
+    pub names: Vec<String>,
+}
+
+pub fn wifi_offer(status: &AgentStatus) -> Option<WifiOffer> {
+    let waiting = waiting_for_wifi(status)?;
+    let seconds: u64 = waiting.iter().map(|r| u64::from(r.duration_s)).sum();
+    if seconds < BIG_S {
+        return None;
+    }
+    let audio = clock(u32::try_from(seconds).unwrap_or(u32::MAX));
+    Some(WifiOffer {
+        title: match waiting.len() {
+            1 => format!("A long recording is on the Pocket ({audio})"),
+            n => format!("{n} recordings are on the Pocket ({audio})"),
+        },
+        body: format!(
+            "Click to download over WiFi: {}, with this Mac offline meanwhile. Otherwise \
+             Bluetooth takes {}.",
+            wifi_minutes(&waiting),
+            about_minutes(bytes_of(&waiting) / BLUETOOTH_RATE)
+        ),
+        names: waiting.iter().map(|r| r.name().to_string()).collect(),
+    })
 }
 
 /// The icon for what is known.
@@ -75,6 +167,9 @@ pub fn headline(snapshot: &Snapshot, now: Timestamp) -> String {
         } else {
             format!("Recording {time}")
         };
+    }
+    if snapshot.status.work.is_over_wifi() {
+        return "Pocket: downloading over its WiFi".into();
     }
     match &snapshot.status.link {
         LinkStatus::Starting | LinkStatus::Connecting => "Pocket: connecting...".into(),
@@ -157,6 +252,13 @@ pub fn seen(snapshot: &Snapshot, now: Timestamp) -> String {
     }
 }
 
+fn percent(received: u64, size: Option<u64>) -> String {
+    match size {
+        Some(size) if size > 0 => format!(", {}%", received * 100 / size),
+        _ => String::new(),
+    }
+}
+
 /// What the agent is doing, or how the last sync went.
 pub fn activity(snapshot: &Snapshot, now: Timestamp) -> String {
     match &snapshot.status.work {
@@ -168,11 +270,19 @@ pub fn activity(snapshot: &Snapshot, now: Timestamp) -> String {
             size,
             ..
         } => {
-            let progress = match size {
-                Some(size) if *size > 0 => format!(", {}%", received * 100 / size),
-                _ => String::new(),
-            };
+            let progress = percent(*received, *size);
             return format!("Downloading {index} of {total}{progress}...");
+        }
+        Work::JoiningWifi => return "Joining the Pocket's WiFi...".into(),
+        Work::DownloadingOverWifi {
+            index,
+            total,
+            received,
+            size,
+            ..
+        } => {
+            let progress = percent(*received, *size);
+            return format!("Downloading {index} of {total} over WiFi{progress}...");
         }
         Work::Deleting => return "Deleting downloaded recordings from the Pocket...".into(),
         _ => {}
@@ -611,6 +721,83 @@ mod tests {
             size: Some(200),
         };
         assert_eq!(activity(&snapshot, now), "Downloading 2 of 5, 25%...");
+    }
+
+    fn waiting_on_device(seconds: &[u32]) -> Snapshot {
+        let mut snapshot = connected();
+        let listed = |(i, seconds): (usize, &u32)| OnDevice {
+            recording: Recording::new(
+                RecordingId::parse("2026-12-07", &format!("2026120709000{i}")).unwrap(),
+                *seconds,
+            ),
+            downloaded: false,
+        };
+        snapshot.status.on_device = Some(seconds.iter().enumerate().map(listed).collect());
+        snapshot
+    }
+
+    #[test]
+    fn wifi_is_offered_for_what_takes_bluetooth_long() {
+        let offer = wifi_offer(&waiting_on_device(&[18_000]).status).unwrap();
+        assert_eq!(offer.title, "A long recording is on the Pocket (5:00:00)");
+        assert!(offer.body.contains("over WiFi: about 2 min"), "{offer:?}");
+        assert!(offer.body.contains("takes about 27 min"), "{offer:?}");
+        assert_eq!(offer.names, ["20261207090000"]);
+
+        let several = wifi_offer(&waiting_on_device(&[1800, 1800]).status).unwrap();
+        assert_eq!(several.title, "2 recordings are on the Pocket (1:00:00)");
+        assert_eq!(wifi_offer(&waiting_on_device(&[3599]).status), None);
+    }
+
+    #[test]
+    fn the_wifi_item_can_be_clicked_when_something_waits_and_wifi_works() {
+        let clickable = |snapshot: &Snapshot| wifi_item(&snapshot.status).1;
+        let waiting = waiting_on_device(&[18_000, 5836]);
+        assert_eq!(
+            wifi_item(&waiting.status),
+            ("Download 2 over WiFi (about 3 min offline)".into(), true)
+        );
+        assert!(clickable(&waiting_on_device(&[60])), "short ones too");
+        assert!(!clickable(&connected()), "nothing waits");
+
+        let mut downloaded = waiting.clone();
+        for listed in downloaded.status.on_device.iter_mut().flatten() {
+            listed.downloaded = true;
+        }
+        assert!(!clickable(&downloaded));
+        let mut old = waiting.clone();
+        old.status.device.as_mut().unwrap().firmware = Some("1.3.3".into());
+        assert!(!clickable(&old), "its firmware has no WiFi transfer");
+        let mut busy = waiting.clone();
+        busy.status.recording = Some(recording(false));
+        assert!(!clickable(&busy), "it records");
+        let mut away = waiting;
+        away.status.link = LinkStatus::Released;
+        assert!(!clickable(&away));
+    }
+
+    #[test]
+    fn a_wifi_download_shows_instead_of_the_agent_having_let_go() {
+        let now = at("2026-12-07T18:00:00Z");
+        let mut snapshot = connected();
+        snapshot.status.link = LinkStatus::Released;
+        snapshot.status.work = Work::JoiningWifi;
+        assert_eq!(
+            headline(&snapshot, now),
+            "Pocket: downloading over its WiFi"
+        );
+        assert_eq!(activity(&snapshot, now), "Joining the Pocket's WiFi...");
+        snapshot.status.work = Work::DownloadingOverWifi {
+            index: 1,
+            total: 2,
+            name: "x".into(),
+            received: 50,
+            size: Some(200),
+        };
+        assert_eq!(
+            activity(&snapshot, now),
+            "Downloading 1 of 2 over WiFi, 25%..."
+        );
     }
 
     #[test]

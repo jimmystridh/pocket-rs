@@ -63,6 +63,9 @@ All notable changes to both crates. The format follows
 
 - **Open at login**: adds the app to the Login Items in System Settings (macOS 13 or
   later).
+- **Download over WiFi** gets what waits on the Pocket at about 0.8 MB/s, with this Mac
+  offline meanwhile. A notification offers it for an hour of audio or more; it never
+  happens unasked. Quitting during it puts this Mac's WiFi back first.
 - An app icon.
 - Asks before it deletes a recording from the Pocket, and says if it was not downloaded.
 - Says when Bluetooth is off, and follows a new `pocket pair` without a restart.

@@ -36,6 +36,7 @@ use pocket_voice_recorder::agent::hub::Credentials;
 use pocket_voice_recorder::agent::socket::{SocketLease, SocketTransport};
 use pocket_voice_recorder::lock::DeviceLock;
 use pocket_voice_recorder::store::Store;
+use pocket_voice_recorder::wifi::host::BackendKind;
 use pocket_voice_recorder::{Pocket, SessionKey, Transport};
 
 pub use config::Vars;
@@ -76,6 +77,10 @@ pub struct Configured {
     pub live_dir: PathBuf,
     /// Where an agent listens for `pocket` commands.
     pub agent_socket: PathBuf,
+    /// How this machine joins the device's WiFi.
+    pub wifi_backend: BackendKind,
+    /// The WiFi interface; the first one if not set.
+    pub wifi_iface: Option<String>,
 }
 
 /// Reads the configuration as `pocket` would without flags: `POCKET_CONFIG` or the
@@ -95,6 +100,8 @@ pub fn configured(vars: &Vars) -> Result<Configured> {
         lock_path: vars.lock_path()?,
         live_dir: vars.live_dir()?,
         agent_socket: vars.agent_socket()?,
+        wifi_backend: settings.wifi_backend,
+        wifi_iface: settings.wifi_iface,
         config_path,
     })
 }

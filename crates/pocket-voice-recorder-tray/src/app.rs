@@ -7,6 +7,7 @@
 //! they ask of the device runs on the runtime, through the agent's connection.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -31,6 +32,8 @@ use pocket_voice_recorder::ble::{BleLink, BleTransport};
 use pocket_voice_recorder::cleanup::delete_recordings;
 use pocket_voice_recorder::download::FetchOptions;
 use pocket_voice_recorder::sync::download_each;
+use pocket_voice_recorder::wifi::TcpDialer;
+use pocket_voice_recorder::wifi::host::{Auto, BackendKind, RealSystem};
 use pocket_voice_recorder::{Recording, Timing};
 use pocket_voice_recorder_cli::{Configured, Vars, configured, credential_source};
 use tray_icon::menu::{
@@ -42,7 +45,7 @@ use crate::history::{self, Entry};
 use crate::icon::{self, Face, Ink};
 use crate::login;
 use crate::menu::{self, LinkAction, LoginItem, Snapshot};
-use crate::notify::Notifier;
+use crate::notify::{Click, Notifier};
 use crate::prefs::Prefs;
 
 /// How many recent recordings the menu lists.
@@ -56,6 +59,8 @@ const TICK_IDLE: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_millis(250);
 /// Between attempts to reach Bluetooth when it is off or not allowed.
 const BLUETOOTH_RETRY: Duration = Duration::from_secs(30);
+/// How long quitting waits for this Mac to be back on its own WiFi.
+const WIFI_RESTORE: Duration = Duration::from_secs(60);
 
 /// The dark menu bar's appearance.
 const DARK_AQUA: &str = "NSAppearanceNameDarkAqua";
@@ -63,6 +68,8 @@ const DARK_AQUA: &str = "NSAppearanceNameDarkAqua";
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static AGENT: OnceLock<Running> = OnceLock::new();
 static PREFS: OnceLock<Mutex<(PathBuf, Prefs)>> = OnceLock::new();
+/// Ends a download over WiFi early.
+static STOP_WIFI: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
@@ -72,6 +79,7 @@ thread_local! {
 /// The agent, once started.
 struct Running {
     handle: AgentHandle<BleLink>,
+    transport: BleTransport,
     setup: Configured,
 }
 
@@ -189,7 +197,7 @@ async fn start(setup: Configured, delete_after: bool) {
         None,
         None,
     ));
-    let (agent, handle) = Agent::new(transport, config);
+    let (agent, handle) = Agent::new(transport.clone(), config);
     tokio::spawn(agent.run());
 
     let server = handle.clone();
@@ -201,7 +209,11 @@ async fn start(setup: Configured, delete_after: bool) {
     });
     tokio::spawn(follow_events(handle.clone(), setup.store.root().to_owned()));
     let status = handle.clone();
-    let _ = AGENT.set(Running { handle, setup });
+    let _ = AGENT.set(Running {
+        handle,
+        transport,
+        setup,
+    });
     follow_status(&status).await;
 }
 
@@ -209,9 +221,11 @@ async fn start(setup: Configured, delete_after: bool) {
 async fn follow_status(handle: &AgentHandle<BleLink>) {
     let mut status = handle.status();
     let mut remembered: Option<DeviceInfo> = None;
+    let mut offered = HashSet::new();
     loop {
         let current = status.borrow_and_update().clone();
         remember(current.device.as_ref(), &mut remembered);
+        offer_wifi(&current, &mut offered);
         let tick = if current.recording.is_some() {
             TICK_RECORDING
         } else {
@@ -236,6 +250,18 @@ fn remember(device: Option<&DeviceInfo>, remembered: &mut Option<DeviceInfo>) {
     save(|prefs| prefs.device = Some(device.clone()));
 }
 
+/// Offers WiFi for what would take Bluetooth long, once for each recording.
+fn offer_wifi(status: &AgentStatus, offered: &mut HashSet<String>) {
+    let Some(offer) = menu::wifi_offer(status) else {
+        return;
+    };
+    if offer.names.iter().all(|name| offered.contains(name)) {
+        return;
+    }
+    offered.extend(offer.names);
+    notify(&offer.title, &offer.body, Click::DownloadOverWifi);
+}
+
 /// Tells the user what the agent did.
 async fn follow_events(handle: AgentHandle<BleLink>, root: PathBuf) {
     use tokio::sync::broadcast::error::RecvError;
@@ -251,11 +277,11 @@ async fn follow_events(handle: AgentHandle<BleLink>, root: PathBuf) {
                 saved(&name, &path, duration_s, verified);
                 post(Update::History(history::recent(&root, HISTORY)));
             }
-            Ok(AgentEvent::Problem(problem)) => notify("Pocket", &problem, None),
+            Ok(AgentEvent::Problem(problem)) => notify("Pocket", &problem, Click::Nothing),
             Ok(AgentEvent::LowBattery(percent)) => notify(
                 "Pocket battery low",
                 &format!("{percent}% left. Charge it soon."),
-                None,
+                Click::Nothing,
             ),
             Ok(_) | Err(RecvError::Lagged(_)) => {}
             Err(RecvError::Closed) => return,
@@ -269,20 +295,16 @@ fn saved(name: &str, path: &Path, duration_s: u32, verified: bool) {
         body.push_str(", not verified against the size the Pocket gave");
     }
     body.push_str(". Click to show it in Finder.");
-    notify("Recording saved", &body, Some(path));
+    notify("Recording saved", &body, Click::Reveal(path.to_owned()));
 }
 
 /// Posts a notification, from any thread.
-fn notify(title: &str, body: &str, reveal: Option<&Path>) {
-    let (title, body, reveal) = (
-        title.to_owned(),
-        body.to_owned(),
-        reveal.map(Path::to_owned),
-    );
+fn notify(title: &str, body: &str, click: Click) {
+    let (title, body) = (title.to_owned(), body.to_owned());
     DispatchQueue::main().exec_async(move || {
         NOTIFIER.with(|cell| {
             if let Some(notifier) = cell.borrow_mut().as_mut() {
-                notifier.post(&title, &body, reveal.as_deref());
+                notifier.post(&title, &body, &click);
             }
         });
     });
@@ -320,6 +342,7 @@ enum DeviceAction {
     SetClock,
     Usb(bool),
     Download(Recording),
+    DownloadOverWifi,
     Delete(Recording),
 }
 
@@ -336,9 +359,15 @@ impl DeviceAction {
                 if *on { "on" } else { "off" }
             ),
             Self::Download(recording) => format!("Could not download {}", recording.name()),
+            Self::DownloadOverWifi => "Could not download over WiFi".into(),
             Self::Delete(recording) => format!("Could not delete {}", recording.name()),
         }
     }
+}
+
+/// Downloads what waits on the Pocket over WiFi, taking this Mac offline meanwhile.
+pub fn download_over_wifi() {
+    act(DeviceAction::DownloadOverWifi);
 }
 
 fn act(action: DeviceAction) {
@@ -348,7 +377,7 @@ fn act(action: DeviceAction) {
     runtime.spawn(async move {
         if let Err(error) = perform(running, &action).await {
             tracing::warn!(?action, "{error:#}");
-            notify(&action.failed(), &format!("{error:#}"), None);
+            notify(&action.failed(), &format!("{error:#}"), Click::Nothing);
         }
     });
 }
@@ -385,6 +414,24 @@ async fn perform(running: &Running, action: &DeviceAction) -> Result<()> {
             )));
             handle.sync_now();
         }
+        DeviceAction::DownloadOverWifi => {
+            if setup.wifi_backend == BackendKind::Manual {
+                bail!(
+                    "wifi.backend is `manual` in the configuration; run `pocket \
+                     wifi-transfer` in a terminal, which says when to switch"
+                );
+            }
+            let host = Auto::new(
+                setup.wifi_backend,
+                RealSystem,
+                setup.wifi_iface.clone(),
+                |_| {},
+            );
+            let stop = STOP_WIFI.notified();
+            handle
+                .download_over_wifi(&running.transport, host, TcpDialer::default(), stop)
+                .await?;
+        }
         DeviceAction::Delete(recording) => {
             let report = delete_recordings(
                 &handle.transport(),
@@ -412,7 +459,9 @@ async fn perform(running: &Running, action: &DeviceAction) -> Result<()> {
                 DeviceAction::Stop => pocket.stop_recording().await.map(drop),
                 DeviceAction::SetClock => pocket.set_time(Timestamp::now()).await,
                 DeviceAction::Usb(on) => pocket.set_usb(*on).await.map(drop),
-                DeviceAction::Download(_) | DeviceAction::Delete(_) => Ok(()),
+                DeviceAction::Download(_)
+                | DeviceAction::DownloadOverWifi
+                | DeviceAction::Delete(_) => Ok(()),
             };
             pocket.close().await;
             result?;
@@ -449,6 +498,8 @@ fn clicked(id: &MenuId) {
             if let Some(handle) = handle {
                 handle.sync_now();
             }
+        } else if id == ui.over_wifi.id() {
+            download_over_wifi();
         } else if id == ui.set_clock.id() {
             act(DeviceAction::SetClock);
         } else if id == ui.usb.id() {
@@ -480,10 +531,7 @@ fn clicked(id: &MenuId) {
                     }
                 });
             }
-            if let Some(running) = AGENT.get() {
-                let _ = std::fs::remove_file(&running.setup.agent_socket);
-            }
-            std::process::exit(0);
+            quit();
         } else if let Some((_, path)) = ui.history_items.iter().find(|(item, _)| item.id() == id) {
             match (path.exists(), &ui.folder) {
                 (true, _) => open(path, true),
@@ -496,6 +544,30 @@ fn clicked(id: &MenuId) {
             confirm_delete(item.recording.clone(), item.downloaded, ui.tz.clone());
         }
     });
+}
+
+/// Quits, once this Mac is back on its own WiFi if a download took it off.
+fn quit() {
+    let Some(running) = AGENT.get() else {
+        std::process::exit(0);
+    };
+    let exit = || {
+        let _ = std::fs::remove_file(&running.setup.agent_socket);
+        std::process::exit(0);
+    };
+    let mut status = running.handle.status();
+    let over_wifi = status.borrow().work.is_over_wifi();
+    match RUNTIME.get() {
+        Some(runtime) if over_wifi => {
+            STOP_WIFI.notify_one();
+            runtime.spawn(async move {
+                let restored = status.wait_for(|status| !status.work.is_over_wifi());
+                let _ = tokio::time::timeout(WIFI_RESTORE, restored).await;
+                exit();
+            });
+        }
+        _ => exit(),
+    }
 }
 
 /// Deletes `recording` from the Pocket once the user has said so.
@@ -575,6 +647,7 @@ struct Ui {
     on_device: Submenu,
     device_items: Vec<DeviceItem>,
     sync_now: MenuItem,
+    over_wifi: MenuItem,
     set_clock: MenuItem,
     usb: CheckMenuItem,
     open_folder: MenuItem,
@@ -604,6 +677,7 @@ impl Ui {
         let history = Submenu::new("Recent recordings", true);
         let on_device = Submenu::new("Recordings on the Pocket", false);
         let sync_now = MenuItem::new("Sync now", false, None);
+        let over_wifi = MenuItem::new("Download over WiFi", false, None);
         let set_clock = MenuItem::new("Set the Pocket's clock now", false, None);
         let usb = CheckMenuItem::new("USB storage", false, false, None);
         let open_folder = MenuItem::new("Open recordings folder", folder.is_some(), None);
@@ -617,7 +691,7 @@ impl Ui {
         let connection = MenuItem::new("Disconnect", false, None);
         let quit = MenuItem::new("Quit Pocket Tray", true, None);
         let menu = Menu::new();
-        let items: [&dyn IsMenuItem; 22] = [
+        let items: [&dyn IsMenuItem; 23] = [
             &headline,
             &battery,
             &details,
@@ -630,6 +704,7 @@ impl Ui {
             &history,
             &on_device,
             &sync_now,
+            &over_wifi,
             &PredefinedMenuItem::separator(),
             &set_clock,
             &usb,
@@ -678,6 +753,7 @@ impl Ui {
             on_device,
             device_items: Vec::new(),
             sync_now,
+            over_wifi,
             set_clock,
             usb,
             open_folder,
@@ -775,6 +851,10 @@ impl Ui {
         self.stop.set_enabled(enabled.stop);
         self.sync_now
             .set_enabled(enabled.sync && self.folder.is_some());
+        let (over_wifi, over_wifi_on) = menu::wifi_item(&snapshot.status);
+        self.over_wifi.set_text(over_wifi);
+        self.over_wifi
+            .set_enabled(over_wifi_on && self.folder.is_some());
         self.set_clock.set_enabled(enabled.clock);
         self.usb.set_enabled(enabled.usb);
         self.usb.set_checked(menu::usb_on(&snapshot));
@@ -786,7 +866,10 @@ impl Ui {
         self.connection
             .set_text(link_action.map_or("Reconnect", |(text, _)| text));
         self.connection.set_enabled(
-            link_action.is_some() && AGENT.get().is_some() && snapshot.problem.is_none(),
+            link_action.is_some()
+                && AGENT.get().is_some()
+                && snapshot.problem.is_none()
+                && !snapshot.status.work.is_over_wifi(),
         );
         self.render_history(&snapshot.history, now);
         self.render_on_device(&snapshot, enabled.on_device, now);

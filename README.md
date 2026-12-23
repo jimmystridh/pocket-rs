@@ -432,6 +432,9 @@ Click it for:
   whether it is connected or Bluetooth is off; battery, free space, the side switch, USB storage, firmware;
 - **Start**, **Pause**, **Resume** and **Stop recording**;
 - what it is doing, or how the last sync went; **Sync now**;
+- **Download over WiFi**, which gets everything not downloaded yet [over the Pocket's
+  WiFi](#wifi-transfer), in about 2 minutes for a 5-hour recording that takes Bluetooth
+  27. This Mac is offline meanwhile, so the app only does it when asked;
 - **Recent recordings**: the last ten downloads (click one to show it in Finder);
 - **Recordings on the Pocket**: each one to download (again) or delete (it asks first);
 - **Set the Pocket's clock now**, **USB storage**, and **Delete from the Pocket after
@@ -441,8 +444,9 @@ Click it for:
 - **Open at login**, which adds it to System Settings › General › Login Items (macOS 13
   or later).
 
-It notifies when a recording is saved (click to show it in Finder), when something goes
-wrong, and when the battery falls below 15% and 5%.
+It notifies when a recording is saved (click to show it in Finder), when an hour of audio
+or more waits on the Pocket (click to download it over WiFi; Bluetooth gets it
+otherwise), when something goes wrong, and when the battery falls below 15% and 5%.
 
 It uses the `pocket` configuration (run `pocket setup` first). While it runs, `pocket`
 commands go through it, so the two never fight over the device. Build and install it,
