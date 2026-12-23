@@ -33,7 +33,7 @@ fn main() -> ExitCode {
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("POCKET_LOG").unwrap_or_else(|_| {
                 tracing_subscriber::EnvFilter::new(
-                    "warn,btleplug=off,pocket_voice_recorder=info,pocket_tray=info",
+                    "warn,btleplug=off,btleplug::common=warn,pocket_voice_recorder=info,pocket_tray=info",
                 )
             }),
         )

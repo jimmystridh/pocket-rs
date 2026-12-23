@@ -38,6 +38,10 @@ All notable changes to both crates. The format follows
   device.
 - Fixed: `repair` never leaves a half-written `.orig` behind.
 - The WiFi password is no longer in the debug and trace logs.
+- Fixed: long Bluetooth downloads that never finished on macOS and Windows. btleplug held
+  only 16 notifications for a reader that fell behind and dropped the rest without a
+  word, so a recording of a few hours came up short on every attempt; live copies could
+  lack a piece too. btleplug 0.13.7 holds 256 and logs a warning if it drops any.
 - New: `LinkStatus::Unavailable` and `WatchEvent::Unavailable` for Bluetooth being off,
   `Link::take_turn`, `Hub::credentials`.
 - **Breaking:** `Hub::address` is gone; use `Hub::credentials`.
@@ -47,6 +51,7 @@ All notable changes to both crates. The format follows
 - Fixed: `pocket` no longer hangs when the Pocket or the agent it works through goes away.
 - Fixed: an environment variable that is not Unicode no longer stops it from starting.
 - `pocket watch` says when Bluetooth is off.
+- Warns when Bluetooth notifications were dropped.
 
 ### Menu bar app (`pocket-voice-recorder-tray`, macOS)
 

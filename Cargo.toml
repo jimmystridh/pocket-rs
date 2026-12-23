@@ -26,7 +26,7 @@ categories = ["hardware-support", "multimedia::audio", "command-line-utilities"]
 pocket-voice-recorder = { path = "crates/pocket-voice-recorder", version = "0.2.0" }
 
 anyhow = "1.0.105"
-btleplug = "0.13.5"
+btleplug = "0.13.7"
 clap = { version = "4.6.10", features = ["derive", "env", "string", "wrap_help"] }
 clap_complete = "4.6"
 clap_mangen = "0.3.4"
