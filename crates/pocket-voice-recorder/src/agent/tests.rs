@@ -823,12 +823,7 @@ async fn a_wifi_download_that_cannot_start_leaves_wifi_alone() {
 #[tokio::test(start_paused = true)]
 async fn a_recording_wifi_fails_on_is_told_of_and_downloaded_over_bluetooth() {
     let sim = SimulatedPocket::new().with_recording("2026-12-01", "20261201093000", 120);
-    sim.faults(|f| {
-        f.wifi_resets.push_back(crate::sim::WifiReset {
-            after_bytes: 100_000,
-            abort: true,
-        });
-    });
+    sim.faults(|f| f.lost_wifi_bytes.extend([493, 493]));
     let mut agent = start(&sim, |_| {});
     agent.until("downloading", downloading).await;
     agent
@@ -836,7 +831,11 @@ async fn a_recording_wifi_fails_on_is_told_of_and_downloaded_over_bluetooth() {
         .download_over_wifi(&sim, sim.host_wifi(), sim.dialer(), std::future::pending())
         .await
         .unwrap();
-    agent.event(|e| matches!(e, AgentEvent::Problem(_))).await;
+    agent
+        .event(
+            |e| matches!(e, AgentEvent::Problem(p) if p.contains("Bluetooth downloads it instead")),
+        )
+        .await;
     agent.synced().await;
     assert_eq!(transports(&agent.output()), [crate::store::Via::Ble]);
 }

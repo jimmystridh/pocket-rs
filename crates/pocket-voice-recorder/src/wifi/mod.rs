@@ -40,7 +40,11 @@ pub enum WifiError {
     /// file. Seen on firmware 1.8; the file can be tried again on a fresh access point.
     #[error("the device dropped the transfer connection before sending any data: {0}")]
     Dropped(String),
-    /// The transfer ended early or timed out.
+    /// The transfer ended or stalled part way. Seen on firmware 1.8; the file can be
+    /// tried again on a fresh access point.
+    #[error("{0}")]
+    Incomplete(String),
+    /// The device did not start the transfer.
     #[error("{0}")]
     Transfer(String),
     /// The access point did not come up.

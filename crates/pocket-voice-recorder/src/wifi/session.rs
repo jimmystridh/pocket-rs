@@ -107,8 +107,8 @@ pub enum WifiEvent {
     AccessPointRetry,
     /// The access point is restarting for the next files.
     Restarting,
-    /// The device dropped the transfer connection before sending anything; the file is
-    /// tried again on a fresh access point.
+    /// The device dropped the transfer connection, or the file came up short; it is tried
+    /// again on a fresh access point.
     Retrying {
         /// What happened.
         reason: String,
@@ -419,13 +419,15 @@ impl<'p, L: Link, H: HostWifi, D: Dialer> WifiSession<'p, L, H, D> {
 
     /// Transfers one recording.
     ///
-    /// If the device resets or closes the transfer connection before sending any of the
-    /// file (seen on firmware 1.8), the file is tried once more on a fresh access point.
-    /// Every other failure, including one part way through, fails the file: the device's
-    /// state is unknown, and Bluetooth can fetch it instead.
+    /// If the device drops the transfer connection or the file stops part way (both seen
+    /// on firmware 1.8), it is tried once more on a fresh access point: that takes a
+    /// fraction of the time Bluetooth would. Every other failure fails the file.
     pub async fn download(&mut self, recording: &Recording) -> Result<WifiTransfer> {
         match self.download_once(recording).await {
-            Err(Error::Wifi(WifiError::Dropped(reason))) if self.pocket.is_connected() => {
+            Err(Error::Wifi(WifiError::Dropped(reason) | WifiError::Incomplete(reason)))
+                if self.pocket.is_connected() =>
+            {
+                tracing::info!(recording = %recording.id, %reason, "WiFi transfer tried again");
                 (self.on_event)(WifiEvent::Retrying { reason });
                 self.download_once(recording).await
             }

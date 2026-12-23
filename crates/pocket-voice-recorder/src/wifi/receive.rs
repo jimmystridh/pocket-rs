@@ -45,8 +45,9 @@ const MAX_PREALLOCATED: usize = 16 << 20;
 /// Reads exactly `size` bytes from `stream`, then the end marker.
 ///
 /// Fails with [`WifiError::Dropped`] if the connection closes or resets before any of the
-/// file arrived (the caller may try again on a fresh access point), and with
-/// [`WifiError::Transfer`] if it ends or stalls part way.
+/// file arrived, with [`WifiError::Incomplete`] if it ends or stalls part way (the caller
+/// may try again on a fresh access point after either), and with [`WifiError::Transfer`]
+/// if nothing ever arrives.
 pub async fn receive<S: AsyncRead + Unpin>(
     stream: &mut S,
     size: u64,
@@ -62,36 +63,47 @@ pub async fn receive<S: AsyncRead + Unpin>(
     while data.len() < expected {
         let received = data.len();
         let read = match tokio::time::timeout(timeout, stream.read(&mut buf)).await {
-            Err(_) => {
-                let what = if received == 0 {
-                    "no data".to_owned()
-                } else {
-                    format!("stalled at {received} bytes")
-                };
+            Err(_) if received == 0 => {
                 return Err(WifiError::Transfer(format!(
-                    "{what} after {}s (expected {size} bytes)",
+                    "no data after {}s (expected {size} bytes)",
                     timeout.as_secs_f32()
                 )));
             }
+            Err(_) => {
+                return Err(ended_early(
+                    &data,
+                    expected,
+                    format!(
+                        "stalled at {received} bytes after {}s (expected {size} bytes)",
+                        timeout.as_secs_f32()
+                    ),
+                ));
+            }
             Ok(Err(error)) => {
                 return Err(ended_early(
-                    received,
+                    &data,
+                    expected,
                     format!("connection lost at {received} of {size} bytes: {error}"),
                 ));
             }
             Ok(Ok(0)) => {
                 // Depending on the platform, a reset can also read as a close.
                 return Err(ended_early(
-                    received,
+                    &data,
+                    expected,
                     format!("the device closed the connection at {received} of {size} bytes"),
                 ));
             }
             Ok(Ok(n)) => n,
         };
-        timeout = options.idle_timeout;
         let body = read.min(expected - received);
         data.extend_from_slice(&buf[..body]);
         tail.extend_from_slice(&buf[body..read]);
+        timeout = if data.ends_with(&END_MARKER) {
+            options.marker_timeout
+        } else {
+            options.idle_timeout
+        };
         progress(TransferProgress {
             received: data.len() as u64,
             total: Some(size),
@@ -114,11 +126,17 @@ pub async fn receive<S: AsyncRead + Unpin>(
     })
 }
 
-fn ended_early(received: usize, message: String) -> WifiError {
-    if received == 0 {
+fn ended_early(data: &[u8], expected: usize, message: String) -> WifiError {
+    if data.is_empty() {
         WifiError::Dropped(message)
+    } else if let Some(sent) = data.strip_suffix(&END_MARKER) {
+        WifiError::Incomplete(format!(
+            "the device finished after {} of {expected} bytes; {} went missing on the way",
+            sent.len(),
+            expected - sent.len()
+        ))
     } else {
-        WifiError::Transfer(message)
+        WifiError::Incomplete(message)
     }
 }
 
@@ -196,7 +214,7 @@ mod tests {
     async fn a_close_part_way_fails_the_transfer() {
         let error = receive_from(file(100), 5000, true).await.unwrap_err();
         assert!(
-            matches!(&error, WifiError::Transfer(m) if m.contains("closed the connection at 100 of 5000")),
+            matches!(&error, WifiError::Incomplete(m) if m.contains("closed the connection at 100 of 5000")),
             "{error}"
         );
     }
@@ -210,9 +228,24 @@ mod tests {
         );
         let error = receive_from(file(100), 5000, false).await.unwrap_err();
         assert!(
-            matches!(&error, WifiError::Transfer(m) if m.starts_with("stalled at 100 bytes")),
+            matches!(&error, WifiError::Incomplete(m) if m.starts_with("stalled at 100 bytes")),
             "{error}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_marker_before_the_file_is_complete_tells_how_much_went_missing() {
+        let started = tokio::time::Instant::now();
+        let sent = [file(4507), END_MARKER.to_vec()].concat();
+        for close in [false, true] {
+            let error = receive_from(sent.clone(), 5000, close).await.unwrap_err();
+            assert!(
+                matches!(&error, WifiError::Incomplete(m)
+                    if m == "the device finished after 4507 of 5000 bytes; 493 went missing on the way"),
+                "{error}"
+            );
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test(start_paused = true)]

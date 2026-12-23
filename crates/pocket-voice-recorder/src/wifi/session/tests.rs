@@ -122,12 +122,11 @@ async fn a_failure_still_lowers_the_access_point_and_restores_wifi() {
     let pocket = pocket(&sim).await;
     let (session, Rig { host, .. }) = start(&pocket, &sim, options("1.8.9")).await;
     let mut session = session.unwrap();
-    sim.faults(|f| {
-        f.wifi_resets.push_back(WifiReset {
-            after_bytes: 1000,
-            abort: true,
-        });
-    });
+    let reset = WifiReset {
+        after_bytes: 1000,
+        abort: true,
+    };
+    sim.faults(|f| f.wifi_resets.extend([reset, reset]));
     assert!(session.download(&rec(&names(1)[0], 20)).await.is_err());
     session.close().await.unwrap();
     assert_eq!(host.calls().last().unwrap(), "restore");
@@ -231,7 +230,7 @@ async fn a_close_before_any_data_retries_the_file() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_reset_mid_file_fails_the_file_without_a_retry() {
+async fn a_reset_mid_file_retries_the_file_on_a_fresh_access_point() {
     let sim = device("1.8.9", 1);
     sim.faults(|f| {
         f.wifi_resets.push_back(WifiReset {
@@ -242,16 +241,49 @@ async fn a_reset_mid_file_fails_the_file_without_a_retry() {
     let pocket = pocket(&sim).await;
     let (session, Rig { events, dialer, .. }) = start(&pocket, &sim, options("1.8.9")).await;
     let mut session = session.unwrap();
-    let error = session.download(&rec(&names(1)[0], 20)).await.unwrap_err();
-    assert!(
-        matches!(error, Error::Wifi(WifiError::Transfer(_))),
-        "{error}"
-    );
+    let transfer = session.download(&rec(&names(1)[0], 20)).await.unwrap();
+    assert_eq!(transfer.data, mp3_audio(20));
     assert_eq!(
         count(&events, |e| matches!(e, WifiEvent::Retrying { .. })),
-        0
+        1
     );
-    assert_eq!(dialer.attempts(), 1);
+    assert_eq!(dialer.attempts(), 2);
+    assert_eq!(session.ap_starts(), 2);
+    session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_lost_bytes_on_the_way_is_retried() {
+    let sim = device("1.8", 1);
+    sim.faults(|f| f.lost_wifi_bytes.push_back(493));
+    let pocket = pocket(&sim).await;
+    let (session, Rig { events, .. }) = start(&pocket, &sim, options("1.8")).await;
+    let mut session = session.unwrap();
+    let transfer = session.download(&rec(&names(1)[0], 20)).await.unwrap();
+    assert_eq!(transfer.data, mp3_audio(20));
+    assert_eq!(
+        count(
+            &events,
+            |e| matches!(e, WifiEvent::Retrying { reason } if reason.contains("493 went missing"))
+        ),
+        1
+    );
+    session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_stops_part_way_twice_fails() {
+    let sim = device("1.8", 1);
+    sim.faults(|f| f.lost_wifi_bytes.extend([493, 493]));
+    let pocket = pocket(&sim).await;
+    let (session, Rig { dialer, .. }) = start(&pocket, &sim, options("1.8")).await;
+    let mut session = session.unwrap();
+    let error = session.download(&rec(&names(1)[0], 20)).await.unwrap_err();
+    assert!(
+        matches!(error, Error::Wifi(WifiError::Incomplete(_))),
+        "{error}"
+    );
+    assert_eq!(dialer.attempts(), 2);
     session.close().await.unwrap();
 }
 
@@ -423,12 +455,11 @@ async fn a_batch_saves_verified_wifi_copies() {
 async fn a_transfer_error_with_the_link_up_moves_on() {
     let dir = tempfile::tempdir().unwrap();
     let sim = device("1.8.9", 2);
-    sim.faults(|f| {
-        f.wifi_resets.push_back(WifiReset {
-            after_bytes: 5000,
-            abort: true,
-        });
-    });
+    let reset = WifiReset {
+        after_bytes: 5000,
+        abort: true,
+    };
+    sim.faults(|f| f.wifi_resets.extend([reset, reset]));
     let pocket = pocket(&sim).await;
     let (session, _rig) = start(&pocket, &sim, options("1.8.9")).await;
     let mut session = session.unwrap();

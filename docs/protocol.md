@@ -430,6 +430,11 @@ never see it switch.
       BLE at the same moment.
    5. Close the connection. The device closes its side at once, refuses new
       connections for about 1.5–3.5 s, then listens again.
+   > **pocket-voice-recorder note:** once on firmware 1.8 (2026-12-23) a
+   > 14,940,026-byte file stopped at 14,939,533 bytes and the connection stayed
+   > open and silent. TCP loses nothing, so the device never sent the rest;
+   > whether its end marker was among what arrived was not recorded.
+   > `WifiSession::download` tries such a file once more on a fresh AP.
 5. **A limited number of transfer connections per AP session: two on 1.8, one
    on 1.7.** On 1.8, port 8475 stops listening for good after the second. On
    1.7 the device accepts a second connection, then resets it before sending

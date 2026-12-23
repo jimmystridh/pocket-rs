@@ -46,6 +46,9 @@ All notable changes to both crates. The format follows
 - New: `AgentHandle::download_over_wifi` downloads what waits over the device's WiFi,
   with the agent stepping aside; `Work::JoiningWifi` and `Work::DownloadingOverWifi`
   show it.
+- A WiFi transfer that stops part way is tried once more on a fresh access point instead
+  of failing at once, and the error says how many bytes went missing if the device had
+  finished. New: `WifiError::Incomplete`.
 - `AgentStatus::on_device` is known before the agent downloads, not only after, and
   follows each recording saved.
 - New: `LinkStatus::Unavailable` and `WatchEvent::Unavailable` for Bluetooth being off,

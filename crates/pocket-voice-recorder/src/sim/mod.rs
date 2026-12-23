@@ -81,6 +81,9 @@ pub struct Faults {
     pub ignored_wifi_ups_after_restart: u32,
     /// For each of the next WiFi transfers, end the connection after this many bytes.
     pub wifi_resets: VecDeque<WifiReset>,
+    /// For each of the next WiFi transfers, lose this many bytes from the middle of the
+    /// file and hold the connection open after the end marker, as a 1.8 device did.
+    pub lost_wifi_bytes: VecDeque<usize>,
     /// The next WiFi transfers end without the end marker.
     pub missing_end_markers: u32,
     /// The next switches to WiFi are acknowledged, but nothing is ever sent on the open

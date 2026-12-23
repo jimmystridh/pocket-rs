@@ -185,7 +185,13 @@ impl<L: Link> Shared<L> {
                 };
             }),
             WifiBatchEvent::Saved { saved, .. } => self.saved(saved),
-            WifiBatchEvent::Failed { recording, error } => self.download_failed(recording, error),
+            WifiBatchEvent::Failed { recording, error } => {
+                self.tell(AgentEvent::Problem(format!(
+                    "downloading {} over WiFi failed: {error}. Bluetooth downloads it instead, \
+                     which takes longer.",
+                    recording.id
+                )));
+            }
         }
     }
 }

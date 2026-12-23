@@ -131,6 +131,7 @@ pub(super) fn switch_to_wifi(sim: &SimulatedPocket, state: &mut State, conn_id: 
         return;
     }
     let reset = state.faults.wifi_resets.pop_front();
+    let lost = state.faults.lost_wifi_bytes.pop_front();
     let marker = if state.faults.missing_end_markers > 0 {
         state.faults.missing_end_markers -= 1;
         false
@@ -141,14 +142,40 @@ pub(super) fn switch_to_wifi(sim: &SimulatedPocket, state: &mut State, conn_id: 
     tokio::spawn(async move {
         tokio::time::sleep(SIZE_ECHO).await;
         sim.state().reply(&format!("MCU&U&{}", data.len()));
-        send_file(socket, &data, reset, marker).await;
-        let mut state = sim.state();
-        state.wifi.listen_again_at = Some(Instant::now() + RELISTEN);
-        state.transfer = None;
-        if state.conn_id() == Some(conn_id) {
-            state.reply("MCU&OFF");
+        let held_open = if let Some(lost) = lost {
+            send_with_a_gap(socket, &data, lost).await
+        } else {
+            send_file(socket, &data, reset, marker).await;
+            None
+        };
+        {
+            let mut state = sim.state();
+            state.wifi.listen_again_at = Some(Instant::now() + RELISTEN);
+            state.transfer = None;
+            if state.conn_id() == Some(conn_id) {
+                state.reply("MCU&OFF");
+            }
+        }
+        if let Some(_socket) = held_open {
+            std::future::pending::<()>().await;
         }
     });
+}
+
+async fn send_with_a_gap(
+    mut socket: DeviceSocket,
+    data: &[u8],
+    lost: usize,
+) -> Option<DeviceSocket> {
+    let gap = data.len() / 2;
+    for part in [
+        &data[..gap],
+        &data[(gap + lost).min(data.len())..],
+        &END_MARKER,
+    ] {
+        socket.half.write_all(part).await.ok()?;
+    }
+    Some(socket)
 }
 
 async fn send_file(mut socket: DeviceSocket, data: &[u8], reset: Option<WifiReset>, marker: bool) {
