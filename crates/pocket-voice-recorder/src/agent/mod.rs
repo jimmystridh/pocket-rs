@@ -14,6 +14,7 @@
 
 pub mod hub;
 mod live;
+mod over_wifi;
 #[cfg(unix)]
 pub mod socket;
 
@@ -295,8 +296,31 @@ pub enum Work {
         /// Bytes in all, once announced.
         size: Option<u64>,
     },
+    /// Moving this machine's WiFi onto the device's, for
+    /// [`AgentHandle::download_over_wifi`].
+    JoiningWifi,
+    /// Downloading over the device's WiFi; this machine is off its own network.
+    DownloadingOverWifi {
+        /// Which, from 1.
+        index: usize,
+        /// Of how many.
+        total: usize,
+        /// Its name.
+        name: String,
+        /// Bytes so far.
+        received: u64,
+        /// Bytes in all, once announced.
+        size: Option<u64>,
+    },
     /// Deleting downloaded recordings from the device.
     Deleting,
+}
+
+impl Work {
+    /// Whether this machine's WiFi is on the device's network for it, or on its way.
+    pub fn is_over_wifi(&self) -> bool {
+        matches!(self, Self::JoiningWifi | Self::DownloadingOverWifi { .. })
+    }
 }
 
 /// How the last sync went.
@@ -336,7 +360,7 @@ pub struct AgentStatus {
     pub work: Work,
     /// How the last sync went.
     pub last_sync: Option<SyncSummary>,
-    /// What is on the device, as of the last sync.
+    /// What is on the device, as last listed.
     pub on_device: Option<Vec<OnDevice>>,
     /// Whether downloaded recordings are deleted from the device.
     pub delete_after: bool,
@@ -385,6 +409,8 @@ struct Shared<L: Link> {
     delete_after: AtomicBool,
     /// The lowest battery level warned of, until it is charged.
     low_battery_told: Mutex<Option<u8>>,
+    /// Held by the one download over WiFi there can be.
+    over_wifi: tokio::sync::Mutex<()>,
 }
 
 impl<L: Link> Shared<L> {
@@ -409,6 +435,11 @@ impl<L: Link> Shared<L> {
             .unwrap_or_default();
         if saved.sidecar.verified {
             live::remove(&self.config.live_dir, &name);
+            self.update(|s| {
+                for listed in s.on_device.iter_mut().flatten() {
+                    listed.downloaded |= listed.recording.name().as_str() == name;
+                }
+            });
         }
         self.tell(AgentEvent::Saved {
             name,
@@ -429,6 +460,17 @@ impl<L: Link> Shared<L> {
             "downloading {} failed: {error}{note}",
             recording.id
         )));
+    }
+
+    fn listed(&self, recordings: Vec<Recording>) {
+        let on_device = recordings
+            .into_iter()
+            .map(|recording| OnDevice {
+                downloaded: !self.config.store.needs_download(&recording.id),
+                recording,
+            })
+            .collect();
+        self.update(|s| s.on_device = Some(on_device));
     }
 
     fn read_credentials(&self) {
@@ -657,6 +699,7 @@ impl<T: Transport> Agent<T> {
             control,
             delete_after: AtomicBool::new(delete_after),
             low_battery_told: Mutex::new(None),
+            over_wifi: tokio::sync::Mutex::new(()),
         });
         let handle = AgentHandle {
             shared: Arc::clone(&shared),
@@ -1220,6 +1263,7 @@ async fn sync<L: Link>(shared: Arc<Shared<L>>) -> Result<SyncSummary> {
     let transport = HubTransport::new(Arc::clone(&shared.hub));
     shared.update(|s| s.work = Work::Listing);
     let recordings = list(&transport, config, &credentials).await?;
+    shared.listed(recordings.clone());
     let plan = Plan::new(&config.store, recordings, &Selection::default());
     let report = download_each(
         &transport,
@@ -1279,15 +1323,8 @@ async fn sync<L: Link>(shared: Arc<Shared<L>>) -> Result<SyncSummary> {
     let pocket = Pocket::connect_with(&transport, address, key, config.timing.clone()).await?;
     let storage = pocket.storage().await.ok();
     pocket.close().await;
+    shared.listed(left);
     shared.update(|s| {
-        s.on_device = Some(
-            left.into_iter()
-                .map(|recording| OnDevice {
-                    downloaded: !config.store.needs_download(&recording.id),
-                    recording,
-                })
-                .collect(),
-        );
         if let (Some(storage), Some(device)) = (storage, &mut s.device) {
             device.free_mb = Some(storage.free_mb);
             device.total_mb = Some(storage.total_mb);

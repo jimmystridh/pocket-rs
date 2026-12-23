@@ -274,6 +274,13 @@ fn recording_label(recording: &RecordingStatus, now: Timestamp) -> String {
     text
 }
 
+fn download_progress(received: u64, size: Option<u64>) -> String {
+    match size {
+        Some(size) if size > 0 => format!("{}%", received * 100 / size),
+        _ => format!("{} KB", bytes(received / 1024)),
+    }
+}
+
 fn work_label(work: &Work) -> Option<String> {
     Some(match work {
         Work::Idle => return None,
@@ -285,11 +292,19 @@ fn work_label(work: &Work) -> Option<String> {
             received,
             size,
         } => {
-            let progress = match size {
-                Some(size) if *size > 0 => format!("{}%", received * 100 / size),
-                _ => format!("{} KB", bytes(received / 1024)),
-            };
+            let progress = download_progress(*received, *size);
             format!("downloading {name} ({index} of {total}), {progress}")
+        }
+        Work::JoiningWifi => "joining the device's WiFi".to_owned(),
+        Work::DownloadingOverWifi {
+            index,
+            total,
+            name,
+            received,
+            size,
+        } => {
+            let progress = download_progress(*received, *size);
+            format!("downloading {name} over WiFi ({index} of {total}), {progress}")
         }
         Work::Deleting => "deleting downloaded recordings".to_owned(),
         other => format!("{other:?}"),

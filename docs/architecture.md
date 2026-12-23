@@ -87,6 +87,11 @@ and steers it. On Unix, `socket::serve` shares it with other processes over a Un
 socket, framed as a link (connect, writes, replies, audio) plus requests; on the other
 side `SocketTransport` is again a `Transport`.
 
+`AgentHandle::download_over_wifi` (`over_wifi`) runs a `wifi::WifiSession` in the agent's
+place: it takes a lease, connects through the real transport, downloads what the store
+lacks, and always puts the host's WiFi back before the agent connects again and syncs what
+is left over Bluetooth. It takes the machine offline, so the agent never starts it itself.
+
 A turn can last as long as a download, so the agent's loop never waits for the device:
 what it asks runs in tasks, and it can be told to let go or quit in any state. A session
 takes its turn (`Link::take_turn`) before it marks where its replies begin, so an answer

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::*;
 use crate::sim::{SimLink, SimulatedPocket};
-use crate::store::Layout;
+use crate::store::{Layout, Sidecar};
 
 struct Running {
     handle: AgentHandle<SimLink>,
@@ -698,4 +698,145 @@ async fn a_download_after_one_given_up_on_is_its_own() {
         second.close().await;
         assert!(got.data == wanted, "run {run}");
     }
+}
+
+fn over_wifi(status: &AgentStatus) -> bool {
+    matches!(status.work, Work::DownloadingOverWifi { .. })
+}
+
+fn transports(dir: &Path) -> Vec<crate::store::Via> {
+    files(dir)
+        .iter()
+        .filter_map(|name| Sidecar::read(&dir.join(name)))
+        .map(|sidecar| sidecar.transport)
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_waits_is_known_before_it_is_downloaded() {
+    let sim = SimulatedPocket::new()
+        .with_recording("2026-12-01", "20261201093000", 3)
+        .with_recording("2026-12-01", "20261201103000", 120);
+    let mut agent = start(&sim, |_| {});
+    let waiting = |s: &AgentStatus| {
+        s.on_device
+            .iter()
+            .flatten()
+            .filter(|listed| !listed.downloaded)
+            .count()
+    };
+    let status = agent.until("downloading", downloading).await;
+    assert_eq!(waiting(&status), 2);
+    agent.until("one saved", |s| waiting(s) == 1).await;
+    let status = agent.synced().await;
+    assert_eq!(waiting(&status), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wifi_download_takes_over_from_bluetooth_and_hands_back() {
+    let sim = SimulatedPocket::new()
+        .with_recording("2026-12-01", "20261201093000", 120)
+        .with_recording("2026-12-01", "20261201103000", 120)
+        .with_recording("2026-12-01", "20261201113000", 120);
+    let mut agent = start(&sim, |_| {});
+    agent.until("downloading", downloading).await;
+    std::fs::create_dir_all(agent.live()).unwrap();
+    std::fs::write(agent.live().join("20261201093000.mp3"), b"live").unwrap();
+
+    let host = sim.host_wifi();
+    let calls = host.clone();
+    let handle = agent.handle.clone();
+    let device = sim.clone();
+    let transfer = tokio::spawn(async move {
+        handle
+            .download_over_wifi(&device, host, device.dialer(), std::future::pending())
+            .await
+    });
+    let status = agent.until("over WiFi", over_wifi).await;
+    assert_eq!(status.link, LinkStatus::Released);
+    assert!(status.work.is_over_wifi());
+    let second = agent
+        .handle
+        .download_over_wifi(&sim, sim.host_wifi(), sim.dialer(), std::future::pending())
+        .await;
+    assert!(matches!(second, Err(Error::Locked { .. })), "one at a time");
+    transfer.await.unwrap().unwrap();
+
+    assert_eq!(transports(&agent.output()), [crate::store::Via::Wifi; 3]);
+    assert_eq!(calls.calls().last().unwrap(), "restore");
+    assert!(files(&agent.live()).is_empty(), "the live copy is replaced");
+    let mut saved = 0;
+    while let Ok(event) = agent.events.try_recv() {
+        saved += u32::from(matches!(event, AgentEvent::Saved { verified: true, .. }));
+    }
+    assert_eq!(saved, 3);
+    let status = agent.synced().await;
+    assert!(connected(&status), "the agent is back: {status:#?}");
+    assert_eq!(status.last_sync.unwrap().saved, 0, "nothing was left to do");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wifi_download_stopped_part_way_puts_wifi_back_and_bluetooth_goes_on() {
+    let sim = SimulatedPocket::new().with_recording("2026-12-01", "20261201093000", 120);
+    sim.faults(|f| f.silent_wifi_transfers = 1);
+    let mut agent = start(&sim, |_| {});
+    agent.until("downloading", downloading).await;
+    let host = sim.host_wifi();
+    let calls = host.clone();
+    let mut joined = agent.handle.status();
+    let stop = async move {
+        joined.wait_for(over_wifi).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    };
+    agent
+        .handle
+        .download_over_wifi(&sim, host, sim.dialer(), stop)
+        .await
+        .unwrap();
+    assert_eq!(calls.calls().last().unwrap(), "restore");
+    assert!(!agent.status.borrow().work.is_over_wifi());
+    agent.synced().await;
+    assert_eq!(transports(&agent.output()), [crate::store::Via::Ble]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wifi_download_that_cannot_start_leaves_wifi_alone() {
+    let sim =
+        SimulatedPocket::new()
+            .with_battery(5)
+            .with_recording("2026-12-01", "20261201093000", 120);
+    let mut agent = start(&sim, |_| {});
+    agent.until("downloading", downloading).await;
+    let host = sim.host_wifi();
+    let calls = host.clone();
+    let error = agent
+        .handle
+        .download_over_wifi(&sim, host, sim.dialer(), std::future::pending())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("battery"), "{error}");
+    assert!(calls.calls().is_empty(), "{:?}", calls.calls());
+    agent.synced().await;
+    assert_eq!(transports(&agent.output()), [crate::store::Via::Ble]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recording_wifi_fails_on_is_told_of_and_downloaded_over_bluetooth() {
+    let sim = SimulatedPocket::new().with_recording("2026-12-01", "20261201093000", 120);
+    sim.faults(|f| {
+        f.wifi_resets.push_back(crate::sim::WifiReset {
+            after_bytes: 100_000,
+            abort: true,
+        });
+    });
+    let mut agent = start(&sim, |_| {});
+    agent.until("downloading", downloading).await;
+    agent
+        .handle
+        .download_over_wifi(&sim, sim.host_wifi(), sim.dialer(), std::future::pending())
+        .await
+        .unwrap();
+    agent.event(|e| matches!(e, AgentEvent::Problem(_))).await;
+    agent.synced().await;
+    assert_eq!(transports(&agent.output()), [crate::store::Via::Ble]);
 }

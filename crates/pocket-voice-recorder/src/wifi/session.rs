@@ -460,7 +460,7 @@ impl<'p, L: Link, H: HostWifi, D: Dialer> WifiSession<'p, L, H, D> {
         result
     }
 
-    async fn connect(&self) -> Result<D::Stream> {
+    async fn connect(&mut self) -> Result<D::Stream> {
         let deadline = Instant::now() + self.options.connect_wait;
         loop {
             let error = match self.dialer.dial().await {
