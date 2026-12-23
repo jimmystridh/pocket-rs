@@ -99,6 +99,9 @@ pub struct Faults {
     pub mute: bool,
     /// Looking for the device fails, as with Bluetooth off.
     pub adapter_off: bool,
+    /// The next command that starts with this never goes out, and writing it fails after
+    /// 10 s, as over Bluetooth.
+    pub stuck_command: Option<String>,
     /// The next lists of dates (`LIST_DIRS`) end without their `MCU&DIRS_SUM&<n>` line.
     pub truncated_dates: u32,
 }
@@ -735,6 +738,16 @@ pub struct SimLink {
 
 impl Link for SimLink {
     async fn write_command(&self, payload: &[u8]) -> std::result::Result<(), LinkError> {
+        let stuck = self
+            .sim
+            .state()
+            .faults
+            .stuck_command
+            .take_if(|command| payload.starts_with(command.as_bytes()));
+        if stuck.is_some() {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            return Err(LinkError::new("a command did not go out within 10s"));
+        }
         self.sim.handle(self.id, payload)
     }
 

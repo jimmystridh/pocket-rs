@@ -425,7 +425,14 @@ impl<L: Link> VirtualLink<L> {
         if !self.hub.is_current(self.generation) {
             return Err(LinkError::new("not connected"));
         }
-        self.link.write_command(payload).await
+        let written = self.link.write_command(payload).await;
+        if let Err(error) = &written
+            && self.hub.is_current(self.generation)
+        {
+            tracing::warn!(%error, "the connection takes no more commands; dropping it");
+            self.hub.detach().await;
+        }
+        written
     }
 }
 

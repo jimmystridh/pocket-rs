@@ -713,6 +713,24 @@ fn transports(dir: &Path) -> Vec<crate::store::Via> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_command_that_never_goes_out_gets_a_new_connection() {
+    let sim = SimulatedPocket::new().with_recording("2026-12-01", "20261201093000", 3);
+    sim.faults(|f| f.stuck_command = Some("APP&LIST_DIRS".into()));
+    let mut agent = start(&sim, |_| {});
+    agent
+        .until("dropping the connection", |s| {
+            !connected(s) && sim.commands().iter().any(|c| c == "APP&BAT")
+        })
+        .await;
+    let status = agent
+        .until("synced on a new connection", |s| {
+            s.last_sync.as_ref().is_some_and(|sync| sync.saved == 1)
+        })
+        .await;
+    assert!(connected(&status), "{status:#?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn what_waits_is_known_before_it_is_downloaded() {
     let sim = SimulatedPocket::new()
         .with_recording("2026-12-01", "20261201093000", 3)

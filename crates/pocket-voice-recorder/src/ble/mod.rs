@@ -29,6 +29,11 @@ use crate::types::{Advertisement, same_address};
 
 pub use gatt::BleGatt;
 
+/// How long a write may wait for the system to take it, longer than it takes to notice
+/// that a device is gone. CoreBluetooth sometimes never says it is ready for the next one,
+/// though the connection stays up; only a new connection helps then.
+const WRITE_LIMIT: Duration = Duration::from_secs(10);
+
 fn link_error(context: &str) -> impl FnOnce(btleplug::Error) -> LinkError + '_ {
     move |error| LinkError::with_source(context, error)
 }
@@ -332,9 +337,17 @@ impl BleLink {
 
 impl Link for BleLink {
     async fn write_command(&self, payload: &[u8]) -> Result<(), LinkError> {
-        self.peripheral
-            .write(&self.command, payload, WriteType::WithoutResponse)
+        let write = self
+            .peripheral
+            .write(&self.command, payload, WriteType::WithoutResponse);
+        tokio::time::timeout(WRITE_LIMIT, write)
             .await
+            .map_err(|_| {
+                LinkError::new(format!(
+                    "a command did not go out within {}s",
+                    WRITE_LIMIT.as_secs()
+                ))
+            })?
             .map_err(link_error("writing a command"))
     }
 
